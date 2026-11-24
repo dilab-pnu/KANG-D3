@@ -1,0 +1,230 @@
+"""KANG-D3 from Python: the same GPU DFT-D3 code as LAMMPS pair_style d3/kang.
+
+    from kangd3 import D3
+    d3 = D3(damping="bj", functional="pbe")                 # cutoffs 50.2 / 20.0 A (VASP)
+    res = d3.compute(numbers, positions, cell, pbc)          # Angstrom in
+    res["energy"], res["forces"], res["virial"], res["stress"]   # eV, eV/A, eV, eV/A^3
+
+    from kangd3 import KangD3Calculator                      # ASE calculator
+    atoms.calc = KangD3Calculator(functional="pbe")
+
+The shared library libkangd3.so is looked up in $KANGD3_LIB, next to this file, then on the
+system library path. Build it with:  cmake -S lib -B build-lib -D CMAKE_CUDA_ARCHITECTURES=89
+&& cmake --build build-lib
+
+GNU General Public License version 2. Author: Huiyeol Lee, polar2251@pusan.ac.kr
+"""
+import ctypes
+import os
+from pathlib import Path
+
+import numpy as np
+
+__all__ = ["D3", "KangD3Calculator", "load_library"]
+
+_KERNELS = {"thread": 0, "block": 1, "auto": 2}
+_lib = None
+
+
+def load_library(path=None):
+    """Load libkangd3.so (path, $KANGD3_LIB, this package directory, system path)."""
+    global _lib
+    if _lib is not None and path is None:
+        return _lib
+    candidates = [path, os.environ.get("KANGD3_LIB"), str(Path(__file__).with_name("libkangd3.so")), "libkangd3.so"]
+    errors = []
+    for c in candidates:
+        if not c:
+            continue
+        try:
+            lib = ctypes.CDLL(c)
+            break
+        except OSError as e:
+            errors.append(f"{c}: {e}")
+    else:
+        raise OSError("libkangd3.so not found; build it with cmake -S lib -B build-lib "
+                      "-D CMAKE_CUDA_ARCHITECTURES=<arch> or set KANGD3_LIB.\n" + "\n".join(errors))
+    P = ctypes.c_void_p
+    dp = np.ctypeslib.ndpointer(dtype=np.float64, flags="C_CONTIGUOUS")
+    ip = np.ctypeslib.ndpointer(dtype=np.int32, flags="C_CONTIGUOUS")
+    lib.kangd3_new.restype = P
+    lib.kangd3_free.argtypes = [P]
+    lib.kangd3_error.restype = ctypes.c_char_p
+    lib.kangd3_error.argtypes = [P]
+    lib.kangd3_set_method.argtypes = [P, ctypes.c_char_p, ctypes.c_char_p]
+    lib.kangd3_set_cutoffs.argtypes = [P, ctypes.c_double, ctypes.c_double]
+    lib.kangd3_set_options.argtypes = [P, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_double, ctypes.c_int]
+    lib.kangd3_set_tuning.argtypes = [P, ctypes.c_int, ctypes.c_int]
+    lib.kangd3_set_timing.argtypes = [P, ctypes.c_int]
+    lib.kangd3_set_elements.argtypes = [P, ctypes.c_int, ip]
+    lib.kangd3_compute.argtypes = [P, ctypes.c_int, dp, ip, dp, dp, ip,
+                                   ctypes.POINTER(ctypes.c_double), dp, dp, dp]
+    lib.kangd3_threads_per_atom.argtypes = [P]
+    if hasattr(lib, "kangd3_set_energy"):
+        lib.kangd3_set_energy.argtypes = [P, ctypes.c_int]
+    if hasattr(lib, "kangd3_tuning"):          # older libraries do not have it
+        lib.kangd3_tuning.argtypes = [P]
+        lib.kangd3_tuning.restype = ctypes.c_int
+    lib.kangd3_timing.argtypes = [P, dp]
+    lib.kangd3_timing.restype = ctypes.c_long
+    for f in ("kangd3_set_method", "kangd3_set_cutoffs", "kangd3_set_options", "kangd3_set_tuning", "kangd3_set_timing",
+              "kangd3_set_elements", "kangd3_compute"):
+        getattr(lib, f).restype = ctypes.c_int
+    if path is None:
+        _lib = lib
+    return lib
+
+
+class D3:
+    """DFT-D3 (two-body) on the GPU.
+
+    damping: "bj", "original" (zero damping), "bjm" or "zerom" (modified damping, D3M); functional: e.g. "pbe";
+    cutoff, cn_cutoff: Angstrom (defaults 50.2 and 20.0 as in VASP);
+    precision: "fp32" or "fp64"; kernel: "auto", "block" or "thread";
+    threads_per_atom: 0 (from kernel) or 1, 2, ..., 512; device: "gpu" or "cpu" (same code on
+    the host, slow, for checks); timing: accumulate per-stage times (see .timing());
+    prune: skip neighbor cells out of range of each atom (same results); fast_math: BJ pair
+    term without sqrt (results change in the last digits). Both are on by default.
+    """
+
+    def __init__(self, damping="bj", functional="pbe", cutoff=50.2, cn_cutoff=20.0, precision="fp32",
+                 kernel="auto", threads_per_atom=0, cell_width=0.0, device="gpu", timing=False, library=None,
+                 prune="auto", fast_math=True):
+        self._lib = load_library(library)
+        self._h = self._lib.kangd3_new()
+        if not self._h:
+            raise MemoryError("kangd3_new failed")
+        if precision not in ("fp32", "fp64"):
+            raise ValueError("precision must be fp32 or fp64")
+        if kernel not in _KERNELS:
+            raise ValueError("kernel must be auto, block or thread")
+        if device not in ("gpu", "cpu"):
+            raise ValueError("device must be gpu or cpu")
+        self._check(self._lib.kangd3_set_method(self._h, damping.encode(), functional.lower().encode()))
+        self._check(self._lib.kangd3_set_cutoffs(self._h, float(cutoff), float(cn_cutoff)))
+        self._check(self._lib.kangd3_set_options(self._h, int(precision == "fp64"), _KERNELS[kernel],
+                                                 int(threads_per_atom), float(cell_width), int(device == "gpu")))
+        self._check(self._lib.kangd3_set_tuning(self._h, 2 if prune == "auto" else int(bool(prune)), int(bool(fast_math))))
+        self._check(self._lib.kangd3_set_timing(self._h, int(bool(timing))))
+        self._elements = None
+        self._type_of = None
+
+    def __del__(self):
+        h = getattr(self, "_h", None)
+        if h:
+            self._lib.kangd3_free(h)
+            self._h = None
+
+    def _check(self, rc):
+        if rc != 0:
+            raise RuntimeError(self._lib.kangd3_error(self._h).decode())
+
+    def _types(self, numbers):
+        numbers = np.asarray(numbers, dtype=np.int64)
+        elems = tuple(sorted(set(numbers.tolist())))
+        if elems != self._elements:
+            self._check(self._lib.kangd3_set_elements(self._h, len(elems), np.asarray(elems, dtype=np.int32)))
+            self._elements = elems
+            self._type_of = {z: i for i, z in enumerate(elems)}
+        lut = np.zeros(max(elems) + 1, dtype=np.int32)
+        for z, i in self._type_of.items():
+            lut[z] = i
+        return np.ascontiguousarray(lut[numbers], dtype=np.int32)
+
+    @staticmethod
+    def _box(positions, cell, pbc):
+        """Lattice rows and origin. Non-periodic directions are stretched so that all atoms lie
+        inside the box (the cell list assumes this); a missing cell for a fully non-periodic
+        system becomes an orthogonal bounding box."""
+        pos = np.asarray(positions, dtype=np.float64)
+        pbc = np.array([bool(p) for p in (pbc if np.ndim(pbc) else [pbc] * 3)])
+        lat = np.zeros((3, 3)) if cell is None else np.array(cell, dtype=np.float64).reshape(3, 3)
+        margin = 1.0
+        if abs(np.linalg.det(lat)) < 1e-8:
+            if pbc.any():
+                raise ValueError("a periodic system needs a cell with non-zero volume")
+            lo, hi = pos.min(axis=0) - margin, pos.max(axis=0) + margin
+            return np.diag(hi - lo), lo, pbc
+        origin = np.zeros(3)
+        if not pbc.all():
+            frac = np.linalg.solve(lat.T, pos.T).T
+            for d in range(3):
+                if pbc[d]:
+                    continue
+                pad = margin / np.linalg.norm(lat[d])
+                lo, hi = min(frac[:, d].min(), 0.0) - pad, max(frac[:, d].max(), 1.0) + pad
+                origin = origin + lo * lat[d]
+                lat[d] = lat[d] * (hi - lo)
+        return lat, origin, pbc
+
+    def compute(self, numbers, positions, cell=None, pbc=False, atom_energies=False, energy=True):
+        """numbers: atomic numbers [n]; positions [n,3] Angstrom; cell [3,3] rows (Angstrom);
+        pbc: bool or 3 bools. Returns dict with energy (eV), forces [n,3] (eV/A),
+        virial [6] (eV, xx yy zz xy xz yz, sum of r (x) f), stress [6] (eV/A^3, ASE Voigt order
+        xx yy zz yz xz xy; only for 3D periodic systems) and optionally energies [n].
+        energy=False: forces only (faster); energy, virial and stress are NaN."""
+        want = bool(energy or atom_energies)
+        if getattr(self, "_energy_on", True) != want:
+            self._check(self._lib.kangd3_set_energy(self._h, int(want)))
+            self._energy_on = want
+        pos = np.ascontiguousarray(positions, dtype=np.float64).reshape(-1, 3)
+        n = len(pos)
+        types = self._types(numbers)
+        lat, origin, pbcv = self._box(pos, cell, pbc)
+        e = ctypes.c_double(0.0)
+        forces = np.zeros((n, 3))
+        virial = np.zeros(6)
+        energies = np.zeros(n)
+        self._check(self._lib.kangd3_compute(self._h, n, pos, types, np.ascontiguousarray(lat), np.ascontiguousarray(origin),
+                                             pbcv.astype(np.int32), ctypes.byref(e), forces, virial, energies))
+        out = {"energy": e.value, "forces": forces, "virial": virial}
+        if pbcv.all():
+            vol = abs(np.linalg.det(lat))
+            xx, yy, zz, xy, xz, yz = virial
+            out["stress"] = -np.array([xx, yy, zz, yz, xz, xy]) / vol
+        if atom_energies:
+            out["energies"] = energies
+        return out
+
+    @property
+    def threads_per_atom(self):
+        """Threads per atom used by the last compute."""
+        return self._lib.kangd3_threads_per_atom(self._h)
+
+    @property
+    def tuning(self):
+        """True while kernel auto is still timing candidates (results are valid, the calls are only slower)."""
+        return bool(self._lib.kangd3_tuning(self._h)) if hasattr(self._lib, "kangd3_tuning") else False
+
+    def timing(self):
+        """(ncalls, dict of accumulated seconds per stage), with timing=True."""
+        t = np.zeros(7)
+        nc = self._lib.kangd3_timing(self._h, t)
+        names = ("cell_list", "upload", "cn", "weights", "two_body", "cn_force", "download")
+        return nc, dict(zip(names, t))
+
+
+try:
+    from ase.calculators.calculator import Calculator, all_changes
+
+    class KangD3Calculator(Calculator):
+        """ASE calculator: energy, forces, stress (3D periodic), per-atom energies."""
+
+        implemented_properties = ["energy", "free_energy", "forces", "stress", "energies"]
+
+        def __init__(self, damping="bj", functional="pbe", cutoff=50.2, cn_cutoff=20.0, precision="fp32",
+                     kernel="auto", threads_per_atom=0, device="gpu", **kwargs):
+            super().__init__(**kwargs)
+            self.d3 = D3(damping, functional, cutoff, cn_cutoff, precision, kernel, threads_per_atom, device=device)
+
+        def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
+            super().calculate(atoms, properties, system_changes)
+            a = self.atoms
+            r = self.d3.compute(a.numbers, a.positions, a.cell.array, a.pbc, atom_energies=True)
+            self.results["energy"] = self.results["free_energy"] = r["energy"]
+            self.results["forces"] = r["forces"]
+            self.results["energies"] = r["energies"]
+            if "stress" in r:
+                self.results["stress"] = r["stress"]
+except ImportError:          # ASE not installed: D3 still works
+    KangD3Calculator = None

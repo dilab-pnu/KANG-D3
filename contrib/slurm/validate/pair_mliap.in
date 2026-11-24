@@ -1,0 +1,4 @@
+# ML-IAP (MACE) + D3. ${d3args} is e.g. "d3 9000 1600 damp_bj pbe" or "d3/kang bj pbe precision fp64"
+pair_style    hybrid/overlay mliap unified ${model} 0 ${d3args}
+pair_coeff    * * mliap ${elems}
+pair_coeff    * * ${d3name} ${elems}

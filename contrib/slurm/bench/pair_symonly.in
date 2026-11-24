@@ -1,0 +1,3 @@
+# Symmetrix-XL (MACE, float32) alone, no D3
+pair_style    symmetrix/mace/float32/kk no_domain_decomposition streamed_edges direct profile capacity ${jit_arguments}
+pair_coeff    * * ${model} ${elems}

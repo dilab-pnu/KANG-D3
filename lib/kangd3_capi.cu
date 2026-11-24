@@ -1,0 +1,170 @@
+/* kangd3_capi.cu -- C API of the KANG-D3 library (see kangd3.h).
+   GNU General Public License version 2 (see LICENSE). Author: Huiyeol Lee, polar2251@pusan.ac.kr
+   Part of KANG-D3 (https://github.com/polar2251/KANG-D3). */
+
+#include "kangd3.h"
+
+#include "d3_kang_pars.h"
+#include "d3_kang_core.h"
+#include "d3_kang_gpu.cuh"
+
+#include <cmath>
+#include <cstring>
+#include <exception>
+#include <string>
+#include <vector>
+
+struct kangd3_calc {
+    kangd3::Engine eng;
+    std::string err;
+    bool device_ready = false;
+};
+
+namespace {
+template <typename F>
+int guarded(kangd3_calc *c, F &&f) {
+    if (!c) return -1;
+    try {
+        f();
+        c->err.clear();
+        return 0;
+    } catch (const std::exception &e) {
+        c->err = e.what();
+    } catch (...) {
+        c->err = "unknown error";
+    }
+    return -1;
+}
+}    // namespace
+
+extern "C" {
+
+kangd3_calc *kangd3_new(void) {
+    try {
+        return new kangd3_calc;
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+void kangd3_free(kangd3_calc *c) { delete c; }
+
+const char *kangd3_error(const kangd3_calc *c) { return c ? c->err.c_str() : "null handle"; }
+
+int kangd3_set_method(kangd3_calc *c, const char *damping, const char *functional) {
+    return guarded(c, [&] {
+        const std::string d = damping ? damping : "", fn = functional ? functional : "";
+        int type;
+        if (d == "bj" || d == "damp_bj") type = kangd3::DAMP_BJ;
+        else if (d == "original" || d == "damp_zero" || d == "zero") type = kangd3::DAMP_ZERO;
+        else if (d == "zerom" || d == "damp_zerom") type = kangd3::DAMP_ZEROM;
+        else if (d == "bjm" || d == "damp_bjm") type = kangd3::DAMP_BJM;
+        else throw std::runtime_error("unknown damping " + d + " (bj, original, zerom, bjm)");
+        if (!c->eng.set_damping(type, fn)) throw std::runtime_error("functional " + fn + " unknown for " + d);
+    });
+}
+
+int kangd3_set_cutoffs(kangd3_calc *c, double cutoff, double cn_cutoff) {
+    return guarded(c, [&] {
+        if (!(cutoff > 0.0) || !(cn_cutoff > 0.0)) throw std::runtime_error("cutoffs must be positive");
+        const double rc = cutoff / kangd3::AU_TO_ANG, rn = cn_cutoff / kangd3::AU_TO_ANG;
+        c->eng.rthr = rc * rc;
+        c->eng.cnthr = rn * rn;
+        c->eng.reset_tuning();                // new cutoffs: measure again
+    });
+}
+
+int kangd3_set_options(kangd3_calc *c, int fp64, int kernel, int threads_per_atom, double cell_width, int use_gpu) {
+    return guarded(c, [&] {
+        if (kernel < 0 || kernel > 2) throw std::runtime_error("kernel must be 0 (thread), 1 (block) or 2 (auto)");
+        const int t = threads_per_atom;
+        if (t != 0 && (t < 1 || t > KANGD3_MAX_TPA || (t & (t - 1)) != 0))
+            throw std::runtime_error("threads_per_atom must be 0 or 1, 2, 4, ..., 512");
+        kangd3::Engine &g = c->eng;
+        if (g.use_fp64 != (fp64 ? 1 : 0)) c->device_ready = false;    // occupancy depends on precision
+        g.use_fp64 = fp64 ? 1 : 0;
+        g.kernel_mode = kernel;
+        g.tpa_fixed = t;
+        g.cell_width_bohr = (cell_width > 0.0) ? cell_width / kangd3::AU_TO_ANG : -1.0;
+        if (g.use_gpu != (use_gpu != 0)) c->device_ready = false;
+        g.use_gpu = use_gpu != 0;
+        g.reset_tuning();                     // new options: measure again
+    });
+}
+
+int kangd3_set_tuning(kangd3_calc *c, int prune, int fast_math) {
+    return guarded(c, [&] {
+        c->eng.prune = (prune == 2) ? 2 : (prune != 0);
+        c->eng.fast_math = fast_math != 0;
+        c->eng.reset_tuning();
+    });
+}
+
+int kangd3_set_energy(kangd3_calc *c, int on) {
+    return guarded(c, [&] { c->eng.need_ev = on != 0; });
+}
+
+int kangd3_set_timing(kangd3_calc *c, int on) {
+    return guarded(c, [&] { c->eng.timing = on != 0; });
+}
+
+int kangd3_set_elements(kangd3_calc *c, int ntypes, const int *Z) {
+    return guarded(c, [&] {
+        if (ntypes <= 0 || !Z) throw std::runtime_error("no elements given");
+        std::vector<int> z(Z, Z + ntypes);
+        for (int v : z)
+            if (v < 1 || v > 94) throw std::runtime_error("atomic number " + std::to_string(v) + " not supported (1-94)");
+        c->eng.set_elements(z);
+    });
+}
+
+int kangd3_compute(kangd3_calc *c, int n, const double *positions, const int *types, const double *lattice,
+                   const double *origin, const int *pbc, double *energy, double *forces, double *virial,
+                   double *atom_energy) {
+    return guarded(c, [&] {
+        if (n < 0 || (n > 0 && (!positions || !types))) throw std::runtime_error("no atoms given");
+        if (!lattice || !origin || !pbc) throw std::runtime_error("lattice, origin and pbc are required");
+        kangd3::Engine &g = c->eng;
+        for (int s = 0; s < n; s++)
+            if (types[s] < 0 || types[s] >= g.ntypes())
+                throw std::runtime_error("atom " + std::to_string(s) + ": type " + std::to_string(types[s]) +
+                                         " is outside 0.." + std::to_string(g.ntypes() - 1));
+        if (!c->device_ready) {
+            g.init_device();
+            c->device_ready = true;
+        }
+        g.compute(n, positions, types, lattice, origin, pbc);
+
+        const double fconv = kangd3::AU_TO_EV / kangd3::AU_TO_ANG, econv = kangd3::AU_TO_EV;
+        const std::vector<int> &order = g.order();
+        double e = 0.0, vs[6] = {0, 0, 0, 0, 0, 0};
+        for (int s = 0; s < n; s++) {
+            const int i = order[s];
+            const double *fs = &g.f_host[3 * static_cast<size_t>(s)];
+            if (forces)
+                for (int k = 0; k < 3; k++) forces[3 * static_cast<size_t>(i) + k] = fs[k] * fconv;
+            if (!g.need_ev) continue;         // forces only (kangd3_set_energy(c, 0))
+            const double *evs = &g.ev_host[7 * static_cast<size_t>(s)];
+            if (atom_energy) atom_energy[i] = evs[0] * econv;
+            e += evs[0];
+            for (int k = 0; k < 6; k++) vs[k] += evs[1 + k];
+        }
+        if (!g.need_ev) e = vs[0] = vs[1] = vs[2] = vs[3] = vs[4] = vs[5] = std::nan("");
+        if (energy) *energy = e * econv;
+        if (virial)
+            for (int k = 0; k < 6; k++) virial[k] = vs[k] * econv;
+    });
+}
+
+int kangd3_threads_per_atom(const kangd3_calc *c) { return c ? c->eng.tpa_used : 0; }
+
+int kangd3_tuning(const kangd3_calc *c) { return (c && c->eng.tuning()) ? 1 : 0; }
+
+long kangd3_timing(const kangd3_calc *c, double *t7) {
+    if (!c) return 0;
+    if (t7)
+        for (int k = 0; k < 7; k++) t7[k] = c->eng.t[k];
+    return c->eng.ncalls;
+}
+
+}    // extern "C"

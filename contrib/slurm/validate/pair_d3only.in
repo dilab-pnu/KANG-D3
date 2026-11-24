@@ -1,0 +1,3 @@
+# D3 alone (no MLIP)
+pair_style    ${d3args}
+pair_coeff    * * ${elems}

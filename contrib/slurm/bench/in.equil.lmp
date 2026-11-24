@@ -1,0 +1,20 @@
+# MACE (+ d3/kang) NVT equilibration of the slab: Al fixed, hydrocarbons at 300 K; writes ${out}
+units         metal
+boundary      p p p
+atom_style    molecular
+atom_modify   map yes
+newton        on
+read_data     ${data}
+include       ${here}/pair_sym.in
+neighbor      2.0 bin
+neigh_modify  every 1 delay 0 check yes
+comm_modify   cutoff 14.0
+group         al type 1
+group         hc type 2 3
+velocity      hc create 300.0 4928459 mom yes rot no dist gaussian
+fix           1 hc nvt temp 300.0 300.0 0.05
+timestep      0.001
+thermo_style  custom step temp pe ke etotal
+thermo        500
+run           ${nsteps}
+write_data    ${out} nocoeff

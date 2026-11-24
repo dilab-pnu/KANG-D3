@@ -1,0 +1,833 @@
+/* ----------------------------------------------------------------------
+   d3_kang_core.h -- DFT-D3 (two-body) with a cell list, O(N) memory.
+   GNU General Public License version 2 (see LICENSE). Author: Huiyeol Lee, polar2251@pusan.ac.kr
+   Part of KANG-D3 (https://github.com/polar2251/KANG-D3).
+
+   This header does not depend on LAMMPS. It holds
+     1) parameter loading (element tables, C6 reference table, damping),
+     2) the host-side cell list builder,
+     3) the per-atom worker functions (one atom = one GPU thread).
+
+   The worker functions compile both as CUDA device code (nvcc) and as
+   plain C++ (g++), so the same lines run in the GPU pair style
+   (pair_d3_kang.cu) and in the CPU test (test/test_cpu.cpp).
+
+   Physics, constants and parameter tables follow Grimme's DFT-D3 as
+   implemented in SevenNet's pair_d3.cu (commit 8207c8a):
+     S. Grimme, J. Antony, S. Ehrlich, H. Krieg, J. Chem. Phys. 132, 154104 (2010)
+     S. Grimme, S. Ehrlich, L. Goerigk, J. Comput. Chem. 32, 1456 (2011)
+
+   Internal units: Bohr and Hartree.
+------------------------------------------------------------------------- */
+
+#ifndef KANGD3_CORE_H
+#define KANGD3_CORE_H
+
+#include <algorithm>
+#include <cmath>
+#include <string>
+#include <vector>
+
+#include "d3_kang_elempar.h"
+#include "d3_kang_funcpar.h"
+#include "d3_kang_funcpar_m.h"
+
+#ifdef __CUDACC__
+#define KANGD3_FN __host__ __device__ inline
+#else
+#define KANGD3_FN inline
+#endif
+
+namespace kangd3 {
+
+constexpr int MAXC = 5;                      // max number of CN references per element
+constexpr int MAX_ELEM = 94;
+constexpr double AU_TO_ANG = 0.52917726;     // same constants as dftd3 / SevenNet
+constexpr double AU_TO_EV = 27.21138505;
+constexpr double K1 = 16.0;                  // CN counting function steepness
+constexpr double K3 = -4.0;                  // C6 interpolation weight exponent
+
+/* DAMP_ZEROM is a damping type of its own. DAMP_BJM only selects the refitted BJ parameter table:
+   the damping function is the BJ one, so set_damping() stores it as DAMP_BJ. */
+enum { DAMP_ZERO = 0, DAMP_BJ = 1, DAMP_ZEROM = 2, DAMP_BJM = 3 };
+
+/* Bohr radius used to convert the tabulated radii (r0ab, rcov) to Bohr. The
+   original dftd3 tables are tied to 0.52917726. test/run_tests.py overrides
+   this with the CODATA value only to compare against simple-dftd3, which
+   converts its radii with CODATA. Leave it alone for production. */
+#ifndef KANGD3_PARAM_AU_TO_ANG
+#define KANGD3_PARAM_AU_TO_ANG 0.52917726
+#endif
+
+/* ======================================================================
+   Part 1: parameters
+   ====================================================================== */
+
+struct TypePars {
+    int nt = 0;                    // number of atom types
+    std::vector<double> rcov;      // [nt]            Bohr
+    std::vector<double> r2r4;      // [nt]
+    std::vector<double> r0ab;      // [nt*nt]         Bohr
+    std::vector<double> c6ref;     // [nt*nt*MAXC*MAXC]  C6 reference values (a.u.)
+    std::vector<double> cnref;     // [nt*MAXC]       reference CN of each element reference
+    std::vector<int> mxc;          // [nt]            number of references of each element
+};
+
+struct Damping {
+    int type = DAMP_BJ;
+    double s6 = 1.0, s8 = 0.0, a1 = 0.0, a2 = 0.0, alp6 = 14.0, alp8 = 16.0;
+    double beta = 0.0;             // zerom only: shift of the damping argument, in units of R0
+};
+
+inline int atomic_number(const std::string &symbol) {
+    for (int z = 0; z < MAX_ELEM; z++)
+        if (symbol == ELEMENT_SYMBOL[z]) return z + 1;
+    return -1;
+}
+
+// Z: atomic number of each atom type. The big tables live in d3_kang_pars.h
+// (generated from dftd3-lib by tools/gen_pars.py), which must be included by the
+// translation unit before this header (it defines KANGD3_R0AB_TABLE and KANGD3_C6AB_TABLE).
+#if defined(KANGD3_R0AB_TABLE) && defined(KANGD3_C6AB_TABLE)
+inline void load_type_pars(const std::vector<int> &Z, TypePars &tp) {
+    static const double r0ab_table[MAX_ELEM][MAX_ELEM] = KANGD3_R0AB_TABLE;
+    static const double c6ab_table[32385][5] = KANGD3_C6AB_TABLE;
+
+    const int nt = static_cast<int>(Z.size());
+    tp.nt = nt;
+    tp.rcov.assign(nt, 0.0);
+    tp.r2r4.assign(nt, 0.0);
+    tp.r0ab.assign(nt * nt, 0.0);
+    tp.c6ref.assign(nt * nt * MAXC * MAXC, -1.0);
+    tp.cnref.assign(nt * MAXC, 0.0);
+    tp.mxc.assign(nt, 0);
+
+    for (int i = 0; i < nt; i++) {
+        tp.rcov[i] = RCOV_REF[Z[i] - 1] * (AU_TO_ANG / KANGD3_PARAM_AU_TO_ANG);
+        tp.r2r4[i] = R2R4_REF[Z[i] - 1];
+        for (int j = 0; j < nt; j++)
+            tp.r0ab[i * nt + j] = r0ab_table[Z[i] - 1][Z[j] - 1] / KANGD3_PARAM_AU_TO_ANG;
+    }
+
+    // Each row: C6ref, Z1 + 100*(ref1-1), Z2 + 100*(ref2-1), CNref1, CNref2
+    for (int row = 0; row < 32385; row++) {
+        const int code1 = static_cast<int>(c6ab_table[row][1]);
+        const int code2 = static_cast<int>(c6ab_table[row][2]);
+        const int z1 = (code1 - 1) % 100 + 1, a = (code1 - 1) / 100;
+        const int z2 = (code2 - 1) % 100 + 1, b = (code2 - 1) / 100;
+        for (int i = 0; i < nt; i++) {
+            if (Z[i] != z1) continue;
+            for (int j = 0; j < nt; j++) {
+                if (Z[j] != z2) continue;
+                tp.mxc[i] = std::max(tp.mxc[i], a + 1);
+                tp.mxc[j] = std::max(tp.mxc[j], b + 1);
+                tp.c6ref[((i * nt + j) * MAXC + a) * MAXC + b] = c6ab_table[row][0];
+                tp.c6ref[((j * nt + i) * MAXC + b) * MAXC + a] = c6ab_table[row][0];
+                tp.cnref[i * MAXC + a] = c6ab_table[row][3];
+                tp.cnref[j * MAXC + b] = c6ab_table[row][4];
+            }
+        }
+    }
+}
+#endif
+
+// Returns false if the functional name is unknown for this damping.
+inline bool set_damping(int damping, const std::string &functional, Damping &d) {
+    const FuncPar *tab = nullptr;
+    int ntab = 0;
+#define KANGD3_TAB(T) tab = T; ntab = static_cast<int>(sizeof(T) / sizeof(FuncPar))
+    switch (damping) {
+    case DAMP_ZERO:  KANGD3_TAB(FUNCPAR_ZERO);  break;
+    case DAMP_BJ:    KANGD3_TAB(FUNCPAR_BJ);    break;
+    case DAMP_ZEROM: KANGD3_TAB(FUNCPAR_ZEROM); break;
+    case DAMP_BJM:   KANGD3_TAB(FUNCPAR_BJM);   break;
+    default: return false;
+    }
+#undef KANGD3_TAB
+    for (int i = 0; i < ntab; i++) {
+        if (functional == tab[i].name) {
+            d.type = (damping == DAMP_BJM) ? DAMP_BJ : damping;
+            d.s6 = tab[i].s6;
+            d.s8 = tab[i].s18;
+            d.a1 = tab[i].rs6;       // zero, zerom: rs6;  BJ, bjm: a1
+            if (damping == DAMP_ZEROM) {
+                d.a2 = 1.0;          // rs8
+                d.beta = tab[i].rs18;
+            } else {
+                d.a2 = tab[i].rs18;  // zero: rs8,  BJ, bjm: a2 (Bohr)
+                d.beta = 0.0;
+            }
+            d.alp6 = 14.0;
+            d.alp8 = 16.0;
+            return true;
+        }
+    }
+    return false;
+}
+
+/* ======================================================================
+   Part 2: host-side cell list
+   ====================================================================== */
+
+struct CellGrid {
+    int n = 0;
+    int nc[3] = {1, 1, 1};
+    int periodic[3] = {1, 1, 1};
+    double lat[9] = {0};                 // rows a, b, c (Bohr)
+    double cellvec[9] = {0};             // rows a/nc0, b/nc1, c/nc2 (Bohr)
+
+    // atoms sorted by cell
+    std::vector<int> order;              // order[sorted index] = original index
+    std::vector<int> type;               // [n]   0-based type, sorted
+    std::vector<int> cxyz;               // [3n]  cell coordinates, sorted
+    std::vector<double> xrel;            // [3n]  position relative to its cell origin (Bohr), sorted
+    std::vector<int> cell_start;         // [ncell + 1]
+    double xrel_lo[3] = {0, 0, 0}, xrel_hi[3] = {0, 0, 0};   // range of xrel over all atoms (Bohr)
+
+    // The cell offsets depend only on the cell vectors, the grid, the periodicity and the cutoffs.
+    // With a fixed box they are built once; offsets_gen counts how often they changed.
+    bool reuse_offsets = true;
+    long offsets_gen = 0;
+    std::vector<double> offsets_key;
+
+    // scratch arrays of build(), kept between calls so that a step does not allocate
+    std::vector<int> cid_, cxyz_u_, fill_;
+    std::vector<double> xrel_u_;
+
+    // neighbor cell offsets for each cutoff: integer offset and its displacement vector
+    std::vector<int> offk_cn, offk_vdw;      // [3 * noff]
+    std::vector<double> offd_cn, offd_vdw;   // [3 * noff]  Bohr
+
+    int ncell() const { return nc[0] * nc[1] * nc[2]; }
+
+    /* x_ang: positions [3n] in Angstrom, type0: 0-based types [n],
+       lat_ang: lattice rows a, b, c in Angstrom, origin_ang: box origin,
+       rthr / cnthr: squared cutoffs in Bohr^2, cell_width: target cell width in Bohr */
+    void build(int natoms, const double *x_ang, const int *type0,
+               const double *lat_ang, const double *origin_ang, const int *periodic_in,
+               double rthr, double cnthr, double cell_width) {
+        n = natoms;
+        for (int d = 0; d < 3; d++) periodic[d] = periodic_in[d];
+        for (int k = 0; k < 9; k++) lat[k] = lat_ang[k] / AU_TO_ANG;
+
+        const double *a = lat, *b = lat + 3, *c = lat + 6;
+        double bc[3], ca[3], ab[3];
+        cross(b, c, bc); cross(c, a, ca); cross(a, b, ab);
+        const double vol = a[0] * bc[0] + a[1] * bc[1] + a[2] * bc[2];
+        // inverse lattice: frac_d = (x - origin) . inv[d]
+        double inv[9];
+        for (int k = 0; k < 3; k++) {
+            inv[k] = bc[k] / vol;
+            inv[3 + k] = ca[k] / vol;
+            inv[6 + k] = ab[k] / vol;
+        }
+        // perpendicular heights of the box along each lattice direction
+        const double h[3] = {std::fabs(vol) / norm(bc), std::fabs(vol) / norm(ca), std::fabs(vol) / norm(ab)};
+
+        for (int d = 0; d < 3; d++) nc[d] = std::max(1, static_cast<int>(std::floor(h[d] / cell_width)));
+        while (static_cast<double>(nc[0]) * nc[1] * nc[2] > 16.0e6) {      // keep the cell table small
+            int dmax = 0;
+            for (int d = 1; d < 3; d++) if (nc[d] > nc[dmax]) dmax = d;
+            nc[dmax] = (nc[dmax] + 1) / 2;
+        }
+        for (int d = 0; d < 3; d++)
+            for (int k = 0; k < 3; k++) cellvec[3 * d + k] = lat[3 * d + k] / nc[d];
+
+        // bin atoms
+        const int ncells = ncell();
+        cid_.resize(n);
+        cxyz_u_.resize(3 * static_cast<size_t>(n));
+        xrel_u_.resize(3 * static_cast<size_t>(n));
+        std::vector<int> &cid = cid_;
+        std::vector<int> &cxyz_unsorted = cxyz_u_;
+        std::vector<double> &xrel_unsorted = xrel_u_;
+        cell_start.assign(ncells + 1, 0);
+        for (int i = 0; i < n; i++) {
+            double u[3];
+            int ci[3];
+            for (int d = 0; d < 3; d++) {
+                double s = 0.0;
+                for (int k = 0; k < 3; k++)
+                    s += (x_ang[3 * static_cast<size_t>(i) + k] - origin_ang[k]) / AU_TO_ANG * inv[3 * d + k];
+                if (periodic[d]) s -= std::floor(s);
+                const double sc = s * nc[d];
+                ci[d] = std::min(nc[d] - 1, std::max(0, static_cast<int>(std::floor(sc))));
+                u[d] = sc - ci[d];
+            }
+            cid[i] = (ci[0] * nc[1] + ci[1]) * nc[2] + ci[2];
+            cell_start[cid[i] + 1]++;
+            for (int k = 0; k < 3; k++) {
+                cxyz_unsorted[3 * static_cast<size_t>(i) + k] = ci[k];
+                xrel_unsorted[3 * static_cast<size_t>(i) + k] =
+                    u[0] * cellvec[k] + u[1] * cellvec[3 + k] + u[2] * cellvec[6 + k];
+            }
+        }
+        for (int cidx = 0; cidx < ncells; cidx++) cell_start[cidx + 1] += cell_start[cidx];
+
+        // counting sort
+        order.resize(n);
+        type.resize(n);
+        cxyz.resize(3 * static_cast<size_t>(n));
+        xrel.resize(3 * static_cast<size_t>(n));
+        fill_.assign(cell_start.begin(), cell_start.end() - 1);
+        std::vector<int> &fill = fill_;
+        for (int i = 0; i < n; i++) {
+            const int s = fill[cid[i]]++;
+            order[s] = i;
+            type[s] = type0[i];
+            for (int k = 0; k < 3; k++) {
+                cxyz[3 * static_cast<size_t>(s) + k] = cxyz_unsorted[3 * static_cast<size_t>(i) + k];
+                xrel[3 * static_cast<size_t>(s) + k] = xrel_unsorted[3 * static_cast<size_t>(i) + k];
+            }
+        }
+
+        for (int k = 0; k < 3; k++) { xrel_lo[k] = 1.0e300; xrel_hi[k] = -1.0e300; }
+        for (int i = 0; i < n; i++)
+            for (int k = 0; k < 3; k++) {
+                const double xv = xrel[3 * static_cast<size_t>(i) + k];
+                if (xv < xrel_lo[k]) xrel_lo[k] = xv;
+                if (xv > xrel_hi[k]) xrel_hi[k] = xv;
+            }
+
+        std::vector<double> key(cellvec, cellvec + 9);
+        for (int d = 0; d < 3; d++) { key.push_back(nc[d]); key.push_back(periodic[d]); }
+        key.push_back(rthr); key.push_back(cnthr);
+        if (!reuse_offsets || key != offsets_key) {
+            const double w[3] = {h[0] / nc[0], h[1] / nc[1], h[2] / nc[2]};
+            build_offsets(std::sqrt(cnthr), w, offk_cn, offd_cn);
+            build_offsets(std::sqrt(rthr), w, offk_vdw, offd_vdw);
+            offsets_key.swap(key);
+            offsets_gen++;
+        }
+    }
+
+  private:
+    static void cross(const double *u, const double *v, double *r) {
+        r[0] = u[1] * v[2] - u[2] * v[1];
+        r[1] = u[2] * v[0] - u[0] * v[2];
+        r[2] = u[0] * v[1] - u[1] * v[0];
+    }
+    static double norm(const double *u) { return std::sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]); }
+
+    /* All integer cell offsets k for which two atoms, one in cell 0 and one in
+       cell k, can be closer than rc. The difference vector of such a pair is
+       sum_d t_d * cellvec_d with t_d in [k_d - 1, k_d + 1]. A rigorous lower
+       bound of its length follows from interval arithmetic on each Cartesian
+       component (exact for orthogonal boxes). */
+    void build_offsets(double rc, const double *w, std::vector<int> &offk, std::vector<double> &offd) const {
+        int m[3];
+        for (int d = 0; d < 3; d++) {
+            m[d] = static_cast<int>(std::floor(rc / w[d])) + 1;
+            if (!periodic[d]) m[d] = std::min(m[d], nc[d] - 1);
+        }
+        offk.clear();
+        offd.clear();
+        const double rc2 = rc * rc * (1.0 + 1.0e-10);
+        for (int kx = -m[0]; kx <= m[0]; kx++)
+            for (int ky = -m[1]; ky <= m[1]; ky++)
+                for (int kz = -m[2]; kz <= m[2]; kz++) {
+                    const int k[3] = {kx, ky, kz};
+                    double bound2 = 0.0;
+                    for (int axis = 0; axis < 3; axis++) {
+                        double lo = 0.0, hi = 0.0;
+                        for (int d = 0; d < 3; d++) {
+                            const double v1 = (k[d] - 1) * cellvec[3 * d + axis];
+                            const double v2 = (k[d] + 1) * cellvec[3 * d + axis];
+                            lo += std::min(v1, v2);
+                            hi += std::max(v1, v2);
+                        }
+                        if (lo > 0.0) bound2 += lo * lo;
+                        else if (hi < 0.0) bound2 += hi * hi;
+                    }
+                    if (bound2 > rc2) continue;
+                    for (int d = 0; d < 3; d++) offk.push_back(k[d]);
+                    for (int axis = 0; axis < 3; axis++)
+                        offd.push_back(kx * cellvec[axis] + ky * cellvec[3 + axis] + kz * cellvec[6 + axis]);
+                }
+    }
+};
+
+/* ======================================================================
+   Part 3: per-atom workers (R = float or double)
+
+   View holds plain pointers, so it can be passed by value to a CUDA
+   kernel. All per-atom arrays are in cell-sorted order.
+   ====================================================================== */
+
+/* Position inside its cell (Bohr) and 0-based type of one atom. One record is read with a single
+   wide load; the neighbor loops used to read x, y, z and the type with four separate loads.
+   (The alignment is only declared for the GPU compiler; both layouts have the same size.) */
+template <typename R>
+#ifdef __CUDACC__
+struct alignas(4 * sizeof(R)) Pos4 {
+#else
+struct Pos4 {
+#endif
+    R x, y, z;
+    int t;
+};
+
+template <typename R>
+struct View {
+    int n, nt;
+    int nc[3];
+    int periodic[3];
+    int damping;
+    int prune_cn = 0;                  // 1: the CN passes skip cells out of range of atom i (same results)
+    R blo[3], bhi[3];              // range of xrel (position inside its cell) over all atoms
+    R rthr, cnthr;                 // squared cutoffs (Bohr^2)
+    R s6;
+    R bz6, bz8;                    // zerom: beta / rs6, beta / rs8 (damping argument r/(rs R0) + beta R0 = r/q + bz q); 0 otherwise
+
+    const Pos4<R> *pos;            // [n]       position in its cell and type, cell-sorted
+    const int *cxyz;               // [3n]
+    const int *cell_start;         // [ncell + 1]
+
+    int noff_cn, noff_vdw;
+    const int *offk_cn;            // [3 noff_cn]
+    const R *offd_cn;              // [3 noff_cn]
+    const int *offk_vdw;
+    const R *offd_vdw;
+
+    const R *rcov;                 // [nt]
+    const R *pairpar;              // [nt*nt*3] damping constants per type pair (see make_pairpar)
+    const double *c6ref;           // [nt*nt*MAXC*MAXC]
+    const double *cnref;           // [nt*MAXC]
+    const int *mxc;                // [nt]
+
+    R *cn;                         // [n]       coordination number
+    R *p;                          // [n*MAXC]  normalised C6 interpolation weights
+    R *dp;                         // [n*MAXC]  d p / d CN
+    R *G;                          // [n*nt*MAXC]  G[j][t][a] = sum_b c6ref[t][type_j][a][b] p_b(j)
+    R *dc6i;                       // [n]       dE/dCN
+    double *f;                     // [3n]      force (Hartree/Bohr)
+    double *ev;                    // [7n]      energy, virial xx yy zz xy xz yz (Hartree); nullptr = forces only
+};
+
+/* damping constants per type pair, computed once on the host in double:
+     zero, zerom: [0] = rs6 * r0ab, [1] = rs8 * r0ab, [2] = s8 * r2r4_i * r2r4_j
+     BJ  : [0] = R0^6,       [1] = R0^8,       [2] = s8 * 3 * r2r4_i * r2r4_j
+           with R0 = a1 * sqrt(3 * r2r4_i * r2r4_j) + a2 */
+inline void make_pairpar(const TypePars &tp, const Damping &d, std::vector<double> &pairpar) {
+    const int nt = tp.nt;
+    pairpar.assign(nt * nt * 3, 0.0);
+    for (int i = 0; i < nt; i++)
+        for (int j = 0; j < nt; j++) {
+            double *q = &pairpar[(i * nt + j) * 3];
+            if (d.type == DAMP_ZERO || d.type == DAMP_ZEROM) {
+                q[0] = d.a1 * tp.r0ab[i * nt + j];
+                q[1] = d.a2 * tp.r0ab[i * nt + j];
+                q[2] = d.s8 * tp.r2r4[i] * tp.r2r4[j];
+            } else {
+                const double r42x3 = 3.0 * tp.r2r4[i] * tp.r2r4[j];
+                const double R0 = d.a1 * std::sqrt(r42x3) + d.a2;
+                const double R0_2 = R0 * R0;
+                q[0] = R0_2 * R0_2 * R0_2;
+                q[1] = q[0] * R0_2;
+                q[2] = d.s8 * r42x3;
+            }
+        }
+}
+
+KANGD3_FN float d3_exp(float x) { return expf(x); }
+KANGD3_FN double d3_exp(double x) { return exp(x); }
+KANGD3_FN float d3_sqrt(float x) { return sqrtf(x); }
+KANGD3_FN double d3_sqrt(double x) { return sqrt(x); }
+
+/* Map (cell of atom) + (offset k) to the index of the neighbor cell.
+   Periodic directions wrap; the displacement already carries the unwrapped
+   offset, so no image shift is needed. Returns false if the cell lies
+   outside a non-periodic box. */
+template <typename R>
+KANGD3_FN bool neighbor_cell(const View<R> &v, const int *ci, const int *k, int &cell) {
+    int w[3];
+    for (int d = 0; d < 3; d++) {
+        int t = ci[d] + k[d];
+        const int ncd = v.nc[d];
+        if (t < 0 || t >= ncd) {
+            if (!v.periodic[d]) return false;
+            const int q = (t >= 0) ? t / ncd : -((ncd - 1 - t) / ncd);
+            t -= q * ncd;
+        }
+        w[d] = t;
+    }
+    cell = (w[0] * v.nc[1] + w[1]) * v.nc[2] + w[2];
+    return true;
+}
+
+/* Per-atom pruning: (sx, sy, sz) is the origin of a neighbor cell relative to atom i, and
+   every atom j of that cell sits at xrel_j in [blo, bhi], so each component of r_ij lies in
+   [s + blo, s + bhi]. If the closest point of that box is beyond the cutoff, no atom of the
+   cell can be in range. Only pairs that the r2 test would reject anyway are skipped, so the
+   results do not change. Used by pass 3 only (VDW_OPT_PRUNE). The 1e-4 margin covers rounding in single precision. */
+template <typename R>
+KANGD3_FN bool cell_out_of_range(const View<R> &v, R sx, R sy, R sz, R rc2) {
+    const R s[3] = {sx, sy, sz};
+    R b = 0;
+    for (int c = 0; c < 3; c++) {
+        const R lo = s[c] + v.blo[c], hi = s[c] + v.bhi[c];
+        if (lo > 0) b += lo * lo;
+        else if (hi < 0) b += hi * hi;
+    }
+    return b > rc2 * static_cast<R>(1.0001);
+}
+
+/* ---- pass 1: coordination number of atom i ---- */
+/* Each pass is split into  partial(v, i, o0, ostride, acc)  over the cell offsets
+   o = o0, o0 + ostride, ...  and a final write. ostride = 1 is the serial version
+   (one thread per atom); the "block" GPU kernels give atom i one thread block whose
+   threads take every blockDim-th offset and reduce acc in shared memory. */
+template <typename R>
+KANGD3_FN double cn_partial(const View<R> &v, int i, int o0, int ostride) {
+    const Pos4<R> pi = v.pos[i];
+    const R rcov_i = v.rcov[pi.t];
+    const R xi = pi.x, yi = pi.y, zi = pi.z;
+    const R k1 = static_cast<R>(K1), one = static_cast<R>(1.0);
+    double cn = 0.0;
+
+    for (int o = o0; o < v.noff_cn; o += ostride) {
+        const R sx = v.offd_cn[3 * o] - xi, sy = v.offd_cn[3 * o + 1] - yi, sz = v.offd_cn[3 * o + 2] - zi;
+        if (v.prune_cn && cell_out_of_range(v, sx, sy, sz, v.cnthr)) continue;
+        const int *k = v.offk_cn + 3 * o;
+        int cell;
+        if (!neighbor_cell(v, v.cxyz + 3 * i, k, cell)) continue;
+        const int jbeg = v.cell_start[cell], jend = v.cell_start[cell + 1];
+        if (jbeg == jend) continue;
+        const bool same_image = (k[0] == 0 && k[1] == 0 && k[2] == 0);
+
+        R part = 0;
+        for (int j = jbeg; j < jend; j++) {
+            if (same_image && j == i) continue;
+            const Pos4<R> pj = v.pos[j];
+            const R dx = pj.x + sx, dy = pj.y + sy, dz = pj.z + sz;
+            const R r2 = dx * dx + dy * dy + dz * dz;
+            if (r2 > v.cnthr) continue;
+            const R r_rc = one / d3_sqrt(r2);
+            const R rcov_sum = rcov_i + v.rcov[pj.t];
+            part += one / (one + d3_exp(-k1 * (rcov_sum * r_rc - one)));
+        }
+        cn += part;
+    }
+    return cn;
+}
+
+template <typename R>
+KANGD3_FN void atom_cn(const View<R> &v, int i) { v.cn[i] = static_cast<R>(cn_partial(v, i, 0, 1)); }
+
+/* ---- pass 2: C6 interpolation weights of atom i (no neighbor loop) ----
+   C6_ij = sum_ab c6ref_ab L_ab / sum_ab L_ab with L_ab = exp(K3 [(CN_i - CNref_a)^2 + (CN_j - CNref_b)^2]).
+   L_ab factorises into w_a(i) * w_b(j), so with p_a = w_a / sum_a w_a
+       C6_ij = sum_a p_a(i) * G[j][type_i][a],   dC6_ij/dCN_i = sum_a dp_a(i) * G[j][type_i][a].
+   The exponentials are evaluated in double for every precision setting. */
+template <typename R>
+KANGD3_FN void atom_weights(const View<R> &v, int i) {
+    const int ti = v.pos[i].t;
+    const int m = v.mxc[ti];
+    const double cn = static_cast<double>(v.cn[i]);
+
+    double w[MAXC], dw[MAXC], p[MAXC], dp[MAXC];
+    double sum = 0.0, dsum = 0.0, d2min = 1.0e300;
+    int nearest = 0;
+    for (int a = 0; a < m; a++) {
+        const double d = cn - v.cnref[ti * MAXC + a];
+        const double d2 = d * d;
+        if (d2 < d2min) { d2min = d2; nearest = a; }
+        w[a] = exp(K3 * d2);
+        dw[a] = 2.0 * K3 * d * w[a];
+        sum += w[a];
+        dsum += dw[a];
+    }
+    for (int a = 0; a < MAXC; a++) { p[a] = 0.0; dp[a] = 0.0; }
+    if (sum > 1.0e-99) {
+        const double inv = 1.0 / sum;
+        for (int a = 0; a < m; a++) {
+            p[a] = w[a] * inv;
+            dp[a] = (dw[a] - p[a] * dsum) * inv;
+        }
+    } else {
+        p[nearest] = 1.0;        // CN far from every reference: take the nearest one
+    }
+    for (int a = 0; a < MAXC; a++) {
+        v.p[i * MAXC + a] = static_cast<R>(p[a]);
+        v.dp[i * MAXC + a] = static_cast<R>(dp[a]);
+    }
+    for (int t = 0; t < v.nt; t++) {
+        const int mt = v.mxc[t];
+        const double *c6 = v.c6ref + (t * v.nt + ti) * MAXC * MAXC;
+        for (int a = 0; a < MAXC; a++) {
+            double g = 0.0;
+            if (a < mt)
+                for (int b = 0; b < m; b++) g += c6[a * MAXC + b] * p[b];
+            v.G[(static_cast<long long>(i) * v.nt + t) * MAXC + a] = static_cast<R>(g);
+        }
+    }
+}
+
+/* ---- pass 3: two-body energy, force and virial with C6 held fixed; also dE/dCN_i ----
+   Every ordered pair (i, j, image) is visited from atom i, so each atom writes
+   only its own outputs. Energy and virial get the factor 1/2. */
+/* accumulator of pass 3: energy, dE/dCN_i, force (3), virial (6) */
+constexpr int VDW_NACC = 11;
+/* accumulator of pass 4: force (3), virial (6) */
+constexpr int CNF_NACC = 9;
+
+/* OPT is a compile-time choice (no branch in the loops): bit 0 = BJ pair term without sqrt
+   (results change in the last digits), bit 1 = skip neighbor cells out of range of atom i
+   (same results). OPT = 0 is the reference path. */
+constexpr int VDW_OPT_FAST = 1, VDW_OPT_PRUNE = 2, VDW_OPT_NOEV = 4, VDW_NOPT = 8;   // NOEV: no energy and virial (forces unchanged)
+
+/* Pair term of pass 3 for the pair (i, j) at squared distance r2, with q = pairpar of the two types:
+     x1   : the force vector is  -x1 * (dx, dy, dz)  (x1 = (dE/dr) / r with C6 held fixed)
+     rest : the pair energy is   -rest * c6, and dE/dC6 = -rest
+   One branch per damping function; OPT is a compile-time constant, so the unused branches vanish. */
+template <int OPT, typename R>
+KANGD3_FN void pair_term(const View<R> &v, const R *q, R c6, R r2, R &x1, R &rest) {
+    const R one = static_cast<R>(1.0);
+    const R s6 = v.s6;
+    if (v.damping == DAMP_ZERO) {
+        const R r_rc = one / d3_sqrt(r2);
+        const R u6 = q[0] * r_rc;
+        R t6 = u6 * u6 * u6;       // ^3
+        t6 *= t6;                  // ^6
+        t6 *= u6;                  // ^7
+        t6 *= t6;                  // ^14
+        const R damp6 = one / (one + static_cast<R>(6.0) * t6);
+        const R u8 = q[1] * r_rc;
+        R t8 = u8 * u8;            // ^2
+        t8 *= t8;                  // ^4
+        t8 *= t8;                  // ^8
+        t8 *= t8;                  // ^16
+        const R damp8 = one / (one + static_cast<R>(6.0) * t8);
+        const R r2_rc = r_rc * r_rc;
+        const R r6_rc = r2_rc * r2_rc * r2_rc;
+        const R r8_rc = r6_rc * r2_rc;
+        const R s8r42 = q[2];
+        x1 = static_cast<R>(6.0) * c6 * r8_rc *
+             (s6 * damp6 * (static_cast<R>(14.0) * t6 * damp6 - one) +
+              r2_rc * s8r42 * damp8 * (static_cast<R>(48.0) * t8 * damp8 - static_cast<R>(4.0)));
+        rest = r6_rc * (s6 * damp6 + static_cast<R>(3.0) * r2_rc * s8r42 * damp8);
+    } else if (v.damping == DAMP_ZEROM) {
+        /* modified zero damping: f_n = 1 / (1 + 6 w^-alpha_n), w = r / (rs_n R0) + beta R0.
+           With k = (r/A) / w the force term is the zero-damping one with alpha t f -> alpha k t f
+           (k = 1 for beta = 0). */
+        const R r = d3_sqrt(r2);
+        const R r_rc = one / r;
+        const R a6 = r / q[0], a8 = r / q[1];
+        const R i6 = one / (a6 + v.bz6 * q[0]);
+        const R i8 = one / (a8 + v.bz8 * q[1]);
+        const R p2 = i6 * i6, p4 = p2 * p2, p8 = p4 * p4;
+        const R t6 = p8 * p4 * p2;                 // w6^-14
+        const R damp6 = one / (one + static_cast<R>(6.0) * t6);
+        const R o2 = i8 * i8, o4 = o2 * o2, o8 = o4 * o4;
+        const R t8 = o8 * o8;                      // w8^-16
+        const R damp8 = one / (one + static_cast<R>(6.0) * t8);
+        const R k6 = a6 * i6, k8 = a8 * i8;
+        const R r2_rc = r_rc * r_rc;
+        const R r6_rc = r2_rc * r2_rc * r2_rc;
+        const R r8_rc = r6_rc * r2_rc;
+        const R s8r42 = q[2];
+        x1 = static_cast<R>(6.0) * c6 * r8_rc *
+             (s6 * damp6 * (static_cast<R>(14.0) * k6 * t6 * damp6 - one) +
+              r2_rc * s8r42 * damp8 * (static_cast<R>(48.0) * k8 * t8 * damp8 - static_cast<R>(4.0)));
+        rest = r6_rc * (s6 * damp6 + static_cast<R>(3.0) * r2_rc * s8r42 * damp8);
+    } else if (OPT & VDW_OPT_FAST) {
+        // same formulas as below written in powers of r^2: no sqrt, one division
+        const R r4 = r2 * r2;
+        const R r6 = r4 * r2;
+        const R d6 = r6 + q[0], d8 = r4 * r4 + q[1];
+        const R inv = one / (d6 * d8);
+        const R t6 = inv * d8, t8 = inv * d6;
+        const R s8r42x3 = q[2];
+        x1 = -c6 * (static_cast<R>(6.0) * s6 * r4 * t6 * t6 +
+                    static_cast<R>(8.0) * s8r42x3 * r6 * t8 * t8);
+        rest = s6 * t6 + s8r42x3 * t8;
+    } else {
+        const R r = d3_sqrt(r2);
+        const R r5 = r2 * r2 * r;
+        const R r7 = r5 * r2;
+        const R t6 = one / (r5 * r + q[0]);
+        const R t8 = one / (r7 * r + q[1]);
+        const R s8r42x3 = q[2];
+        x1 = -c6 * (static_cast<R>(6.0) * s6 * r5 * t6 * t6 +
+                    static_cast<R>(8.0) * s8r42x3 * r7 * t8 * t8) / r;
+        rest = s6 * t6 + s8r42x3 * t8;
+    }
+}
+
+template <int OPT, typename R>
+KANGD3_FN void vdw_partial(const View<R> &v, int i, int o0, int ostride, double *acc) {
+    const Pos4<R> posi = v.pos[i];
+    const int ti = posi.t;
+    const int m = v.mxc[ti];
+    const R xi = posi.x, yi = posi.y, zi = posi.z;
+    R pi[MAXC], dpi[MAXC];
+    for (int a = 0; a < MAXC; a++) { pi[a] = v.p[i * MAXC + a]; dpi[a] = v.dp[i * MAXC + a]; }
+
+    double e = 0.0, dc6i = 0.0;
+    double f[3] = {0.0, 0.0, 0.0};
+    double s[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+
+    for (int o = o0; o < v.noff_vdw; o += ostride) {
+        const R sx = v.offd_vdw[3 * o] - xi, sy = v.offd_vdw[3 * o + 1] - yi, sz = v.offd_vdw[3 * o + 2] - zi;
+        if ((OPT & VDW_OPT_PRUNE) && cell_out_of_range(v, sx, sy, sz, v.rthr)) continue;    // before any cell table access
+        const int *k = v.offk_vdw + 3 * o;
+        int cell;
+        if (!neighbor_cell(v, v.cxyz + 3 * i, k, cell)) continue;
+        const int jbeg = v.cell_start[cell], jend = v.cell_start[cell + 1];
+        if (jbeg == jend) continue;
+        const bool same_image = (k[0] == 0 && k[1] == 0 && k[2] == 0);
+
+        R pe = 0, pd = 0, pfx = 0, pfy = 0, pfz = 0;
+        R ps0 = 0, ps1 = 0, ps2 = 0, ps3 = 0, ps4 = 0, ps5 = 0;
+        for (int j = jbeg; j < jend; j++) {
+            if (same_image && j == i) continue;
+            const Pos4<R> pj = v.pos[j];
+            const R dx = pj.x + sx, dy = pj.y + sy, dz = pj.z + sz;
+            const R r2 = dx * dx + dy * dy + dz * dz;
+            if (r2 > v.rthr) continue;
+
+            const R *g = v.G + (static_cast<long long>(j) * v.nt + ti) * MAXC;
+            R c6 = 0, dc6 = 0;
+            for (int a = 0; a < m; a++) { c6 += pi[a] * g[a]; dc6 += dpi[a] * g[a]; }
+
+            const R *q = v.pairpar + (ti * v.nt + pj.t) * 3;
+            R x1, rest;      // force vector = -x1 * (dx,dy,dz);  pair energy = -rest * c6
+            pair_term<OPT>(v, q, c6, r2, x1, rest);
+
+            if (!(OPT & VDW_OPT_NOEV)) pe -= rest * c6;
+            pd += rest * dc6;
+            const R vx = x1 * dx, vy = x1 * dy, vz = x1 * dz;
+            if (j != i) { pfx -= vx; pfy -= vy; pfz -= vz; }   // an atom feels no force from its own images
+            if (!(OPT & VDW_OPT_NOEV)) {
+                ps0 += vx * dx; ps1 += vy * dy; ps2 += vz * dz;
+                ps3 += vx * dy; ps4 += vx * dz; ps5 += vy * dz;
+            }
+        }
+        dc6i += pd;
+        f[0] += pfx; f[1] += pfy; f[2] += pfz;
+        if (!(OPT & VDW_OPT_NOEV)) {
+            e += pe;
+            s[0] += ps0; s[1] += ps1; s[2] += ps2; s[3] += ps3; s[4] += ps4; s[5] += ps5;
+        }
+    }
+
+    acc[0] = e; acc[1] = dc6i;
+    for (int c = 0; c < 3; c++) acc[2 + c] = f[c];
+    for (int c = 0; c < 6; c++) acc[5 + c] = s[c];
+}
+
+template <typename R>
+KANGD3_FN void vdw_write(const View<R> &v, int i, const double *acc) {
+    v.dc6i[i] = static_cast<R>(acc[1]);
+    v.f[3 * i] = acc[2]; v.f[3 * i + 1] = acc[3]; v.f[3 * i + 2] = acc[4];
+    if (!v.ev) return;                                  // forces only (energy = False): no energy/virial buffer
+    double *ev = v.ev + 7 * static_cast<long long>(i);
+    ev[0] = 0.5 * acc[0];
+    for (int c = 0; c < 6; c++) ev[1 + c] = 0.5 * acc[5 + c];
+}
+
+template <int OPT, typename R>
+KANGD3_FN void atom_vdw(const View<R> &v, int i) {
+    double acc[VDW_NACC];
+    vdw_partial<OPT>(v, i, 0, 1, acc);
+    vdw_write(v, i, acc);
+}
+
+/* ---- pass 4: force and virial from the CN dependence of C6 ---- */
+template <typename R>
+KANGD3_FN void cnforce_partial(const View<R> &v, int i, int o0, int ostride, double *acc) {
+    const Pos4<R> pi = v.pos[i];
+    const R rcov_i = v.rcov[pi.t];
+    const R dc6i_i = v.dc6i[i];
+    const R xi = pi.x, yi = pi.y, zi = pi.z;
+    const R k1 = static_cast<R>(K1), one = static_cast<R>(1.0);
+
+    double f[3] = {0.0, 0.0, 0.0};
+    double s[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+
+    for (int o = o0; o < v.noff_cn; o += ostride) {
+        const R sx = v.offd_cn[3 * o] - xi, sy = v.offd_cn[3 * o + 1] - yi, sz = v.offd_cn[3 * o + 2] - zi;
+        if (v.prune_cn && cell_out_of_range(v, sx, sy, sz, v.cnthr)) continue;
+        const int *k = v.offk_cn + 3 * o;
+        int cell;
+        if (!neighbor_cell(v, v.cxyz + 3 * i, k, cell)) continue;
+        const int jbeg = v.cell_start[cell], jend = v.cell_start[cell + 1];
+        if (jbeg == jend) continue;
+        const bool same_image = (k[0] == 0 && k[1] == 0 && k[2] == 0);
+
+        R pfx = 0, pfy = 0, pfz = 0;
+        R ps0 = 0, ps1 = 0, ps2 = 0, ps3 = 0, ps4 = 0, ps5 = 0;
+        for (int j = jbeg; j < jend; j++) {
+            if (same_image && j == i) continue;
+            const Pos4<R> pj = v.pos[j];
+            const R dx = pj.x + sx, dy = pj.y + sy, dz = pj.z + sz;
+            const R r2 = dx * dx + dy * dy + dz * dz;
+            if (r2 > v.cnthr) continue;
+
+            const R r_rc = one / d3_sqrt(r2);
+            const R rcov_sum = rcov_i + v.rcov[pj.t];
+            const R expterm = d3_exp(-k1 * (rcov_sum * r_rc - one));
+            const R dcnn = -k1 * rcov_sum * expterm / (r2 * (expterm + one) * (expterm + one));
+            const R x1 = dcnn * (dc6i_i + v.dc6i[j]) * r_rc;
+
+            const R vx = x1 * dx, vy = x1 * dy, vz = x1 * dz;
+            if (j != i) { pfx -= vx; pfy -= vy; pfz -= vz; }
+            ps0 += vx * dx; ps1 += vy * dy; ps2 += vz * dz;
+            ps3 += vx * dy; ps4 += vx * dz; ps5 += vy * dz;
+        }
+        f[0] += pfx; f[1] += pfy; f[2] += pfz;
+        s[0] += ps0; s[1] += ps1; s[2] += ps2; s[3] += ps3; s[4] += ps4; s[5] += ps5;
+    }
+
+    for (int c = 0; c < 3; c++) acc[c] = f[c];
+    for (int c = 0; c < 6; c++) acc[3 + c] = s[c];
+}
+
+template <typename R>
+KANGD3_FN void cnforce_write(const View<R> &v, int i, const double *acc) {
+    v.f[3 * i] += acc[0]; v.f[3 * i + 1] += acc[1]; v.f[3 * i + 2] += acc[2];
+    if (!v.ev) return;                                  // forces only: no energy/virial buffer
+    double *ev = v.ev + 7 * static_cast<long long>(i);
+    for (int c = 0; c < 6; c++) ev[1 + c] += 0.5 * acc[3 + c];
+}
+
+template <typename R>
+KANGD3_FN void atom_cnforce(const View<R> &v, int i) {
+    double acc[CNF_NACC];
+    cnforce_partial(v, i, 0, 1, acc);
+    cnforce_write(v, i, acc);
+}
+
+/* ======================================================================
+   Part 4: host arrays in the working precision (uploaded to the GPU, or
+   used directly by the CPU test)
+   ====================================================================== */
+
+template <typename R>
+struct HostArrays {
+    std::vector<Pos4<R>> pos;
+    std::vector<R> offd_cn, offd_vdw, rcov, pairpar;
+
+    void set_types(const TypePars &tp, const Damping &d) {
+        rcov.assign(tp.rcov.begin(), tp.rcov.end());
+        std::vector<double> pp;
+        make_pairpar(tp, d, pp);
+        pairpar.assign(pp.begin(), pp.end());
+    }
+    long offsets_gen = -1;      // generation of the offsets held in offd_cn / offd_vdw
+    void set_geometry(const CellGrid &g) {
+        pos.resize(g.n);
+        for (int s = 0; s < g.n; s++) {
+            const size_t k = 3 * static_cast<size_t>(s);
+            pos[s] = Pos4<R>{static_cast<R>(g.xrel[k]), static_cast<R>(g.xrel[k + 1]), static_cast<R>(g.xrel[k + 2]), g.type[s]};
+        }
+        if (offsets_gen == g.offsets_gen) return;
+        offsets_gen = g.offsets_gen;
+        offd_cn.assign(g.offd_cn.begin(), g.offd_cn.end());
+        offd_vdw.assign(g.offd_vdw.begin(), g.offd_vdw.end());
+    }
+};
+
+}  // namespace kangd3
+
+#endif  // KANGD3_CORE_H

@@ -1,0 +1,42 @@
+cff-version: 1.2.0
+message: "If you use KANG-D3, please cite it as below, together with the DFT-D3 papers."
+title: "KANG-D3: Kernel-Accelerated, N-linear GPU DFT-D3 for LAMMPS"
+authors:
+  - family-names: Lee
+    given-names: Huiyeol
+    affiliation: Pusan National University
+    email: polar2251@pusan.ac.kr
+license: GPL-2.0-only
+repository-code: "https://github.com/polar2251/KANG-D3"
+type: software
+references:
+  - type: article
+    title: "A consistent and accurate ab initio parametrization of density functional dispersion correction (DFT-D) for the 94 elements H-Pu"
+    authors:
+      - family-names: Grimme
+        given-names: Stefan
+      - family-names: Antony
+        given-names: Jens
+      - family-names: Ehrlich
+        given-names: Stephan
+      - family-names: Krieg
+        given-names: Helge
+    journal: "The Journal of Chemical Physics"
+    volume: 132
+    start: 154104
+    year: 2010
+    doi: 10.1063/1.3382344
+  - type: article
+    title: "Effect of the damping function in dispersion corrected density functional theory"
+    authors:
+      - family-names: Grimme
+        given-names: Stefan
+      - family-names: Ehrlich
+        given-names: Stephan
+      - family-names: Goerigk
+        given-names: Lars
+    journal: "Journal of Computational Chemistry"
+    volume: 32
+    start: 1456
+    year: 2011
+    doi: 10.1002/jcc.21759

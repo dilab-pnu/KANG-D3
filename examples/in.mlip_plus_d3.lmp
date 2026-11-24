@@ -1,0 +1,22 @@
+# KANG-D3 example: a machine-learned potential plus D3 through pair_style hybrid/overlay.
+# Replace the MLIP lines with your own potential; the d3/kang lines stay the same.
+# The examples below use MACE through ML-IAP (Kokkos) -- run with e.g.
+#   lmp -k on g 1 -sf kk -pk kokkos newton on neigh half -in in.mlip_plus_d3.lmp
+units         metal
+boundary      p p p
+atom_style    molecular
+atom_modify   map yes
+read_data     al_slab_hydrocarbon.data
+
+variable      model string "mace-model-mliap_lammps.pt"      # path to your MLIP model
+
+pair_style    hybrid/overlay mliap unified ${model} 0 d3/kang bj pbe
+pair_coeff    * * mliap Al C H
+pair_coeff    * * d3/kang Al C H
+
+neighbor      2.0 bin
+timestep      0.001
+velocity      all create 300.0 12345 mom yes rot no
+fix           1 all nve
+thermo        10
+run           100

@@ -1,0 +1,15 @@
+# NVE molecular dynamics from identical initial velocities, to compare energy conservation,
+# trajectory and speed between D3 implementations. Default: 1 fs, 500 steps, 300 K start.
+# 1 fs means no hydrogen mass repartitioning: the masses come from the data file and must be
+# the real ones (H 1.008).
+variable      dt     index 0.001
+variable      nsteps index 500
+variable      temp   index 300.0
+include       ${here}/head.in
+timestep      ${dt}
+velocity      all create ${temp} 4321 mom yes rot no dist gaussian
+fix           ens all nve
+thermo_style  custom step time temp pe ke etotal press
+thermo_modify norm no format float %20.12g
+thermo        10
+run           ${nsteps}

@@ -1,0 +1,11 @@
+# Common header: units metal, periodic box, molecular data file (types 1 Al, 2 C, 3 H)
+units         metal
+boundary      p p p
+atom_style    molecular
+atom_modify   map yes
+newton        on
+read_data     ${data}
+include       ${here}/pair_${pairfile}.in
+neighbor      2.0 bin
+neigh_modify  every 1 delay 0 check yes
+comm_modify   cutoff 14.0

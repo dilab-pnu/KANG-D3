@@ -1,0 +1,23 @@
+# build products
+test/test_cpu
+test/test_cpu_codata
+__pycache__/
+*.o
+
+# LAMMPS run output (summaries are copied to results/)
+*.dump
+*.restart
+log.lammps
+log.*.lammps
+slurm-*.out
+contrib/slurm/validate/run.*/
+contrib/slurm/validate/*.out
+contrib/slurm/validate/*.err
+contrib/slurm/bench/bench.*/
+contrib/slurm/bench/benchsym.*/
+contrib/slurm/bench/*.out
+contrib/slurm/bench/*.err
+results/*.txt
+build-lib*/
+python/kangd3/libkangd3.so
+python/kangd3/__pycache__/

@@ -1,0 +1,7 @@
+# Single point: energy, pressure tensor, forces. Output names carry ${tag}.
+include       ${here}/head.in
+thermo_style  custom step pe press pxx pyy pzz pxy pxz pyz
+thermo_modify norm no format float %20.12g
+dump          f all custom 1 forces_${tag}.dat id type fx fy fz
+dump_modify   f sort id format float %20.12g
+run           0
