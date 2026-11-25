@@ -1,11 +1,12 @@
-# D3-only benchmark: replicate the test slab nx x ny x 1, then short NVE
+# D3-only benchmark: replicate the test slab nx x ny x nz, then short NVE
 units         metal
 boundary      p p p
 atom_style    molecular
 atom_modify   map yes
 newton        on
 read_data     ${data}
-replicate     ${nx} ${ny} 1
+variable      nz index 1       # 1 for the slab; n x n x n for HEA and water
+replicate     ${nx} ${ny} ${nz}
 # optional: set the box length along z (vacuum thickness study); lz = 0 keeps the data file box
 variable      zhi equal ${lz}-0.5
 if "${lz} > 0" then "change_box all z final -0.5 ${zhi} units box"

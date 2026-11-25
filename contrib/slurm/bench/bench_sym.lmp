@@ -1,11 +1,12 @@
-# Symmetrix (MACE float32) + D3 benchmark: replicate the test slab nx x ny x 1, then short NVE
+# Symmetrix (MACE float32) + D3 benchmark: replicate the test slab nx x ny x nz, then short NVE
 units         metal
 boundary      p p p
 atom_style    molecular
 atom_modify   map yes
 newton        on
 read_data     ${data}
-replicate     ${nx} ${ny} 1
+variable      nz index 1       # 1 for the slab; n x n x n for HEA and water
+replicate     ${nx} ${ny} ${nz}
 include       ${here}/pair_${pairfile}.in
 neighbor      2.0 bin
 neigh_modify  every 1 delay 0 check yes

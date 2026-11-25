@@ -1,7 +1,9 @@
 #!/bin/bash
 # Symmetrix (MACE float32) + D3 over system size: MLIP alone, + SevenNet d3, + d3/kang fp32.
 #   bash bench_sym.sh            (inside a GPU job; see submit_bench.sbatch)
-# Env (optional): SIZES (nx=ny replication of examples/al_slab_hydrocarbon.data, default "1 2 3 4 5 6 8 10"),
+# Env (optional): STRUCT (slab | hea | water, default slab): slab = slab_pe.data replicated k x k x 1 (392 atoms/cell),
+#                   hea = hea_fcc_n4_256.data k x k x k (256), water = water64.data k x k x k (192),
+#                 SIZES (k values; defaults slab "1 2 3 4 6 8 12 16", hea "1 2 3 4 6 8 10", water "1 2 3 4 6 8 10"),
 #                 NSTEPS (20), TLIMIT (seconds per run, 1200),
 #                 VARIANTS (default "0 1 2 3" = MLIP alone, + d3, + d3/kang thread, + d3/kang block).
 set -o pipefail
@@ -9,8 +11,14 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 repo=$(cd "$here/../../.." && pwd -P)
 source "$here/../validate/env_sym.sh"
 read -r -a lmp_args <<< "$LMP_ARGS"
-data=$here/../../../examples/al_slab_hydrocarbon.data
-sizes=${SIZES:-1 2 3 4 5 6 8 10}
+struct=${STRUCT:-slab}
+case $struct in
+  slab)  data=$here/../../../examples/slab_pe.data;        elems="Al C H";         nzmode=one;  defsizes="1 2 3 4 6 8 12 16" ;;
+  hea)   data=$here/../../../examples/hea_fcc_n4_256.data; elems="Cr Mn Fe Co Ni"; nzmode=same; defsizes="1 2 3 4 6 8 10" ;;
+  water) data=$here/../../../examples/water64.data;        elems="O H";           nzmode=same; defsizes="1 2 3 4 6 8 10" ;;
+  *) echo "STRUCT must be slab, hea or water"; exit 1 ;;
+esac
+sizes=${SIZES:-$defsizes}
 nsteps=${NSTEPS:-20}
 tlimit=${TLIMIT:-1200}
 names=(mlip mlip+d3 mlip+kang_thread mlip+kang_block mlip+kang_auto)
@@ -22,7 +30,7 @@ args=("" "d3 9000 1600 damp_bj pbe" "d3/kang bj pbe $KC kernel thread timing yes
 
 run_dir=$(mktemp -d "${SLURM_SUBMIT_DIR:-$PWD}/benchsym.$ARCH.${SLURM_JOB_ID:-manual}.XXXXXX")
 cd "$run_dir"
-{ echo "engine=sym arch=$ARCH job=${SLURM_JOB_ID:-manual} date=$(date '+%F %T') nsteps=$nsteps"
+{ echo "struct=$struct engine=sym arch=$ARCH job=${SLURM_JOB_ID:-manual} date=$(date '+%F %T') nsteps=$nsteps"
   echo "lammps=$(readlink -f "$LMP_BIN")"
   echo "model=$MODEL"
   echo "KANG-D3 commit=$(git -C "$repo" rev-parse --short HEAD 2>/dev/null)"
@@ -41,7 +49,7 @@ for n in $sizes; do
     mon=$!
     start=$(date +%s.%N)
     timeout "$tlimit" mpirun -np 1 "$LMP_BIN" "${lmp_args[@]}" -in "$here/bench_sym.lmp" \
-      -var here "$here" -var data "$data" -var nx "$n" -var ny "$n" -var elems "Al C H" \
+      -var here "$here" -var data "$data" -var nx "$n" -var ny "$n" -var nz "$([ $nzmode = one ] && echo 1 || echo $n)" -var elems "$elems" \
       -var model "$MODEL" -var pairfile "${pairfiles[$k]}" -var d3name "${d3names[$k]}" \
       -var d3args "${args[$k]}" -var nsteps "$nsteps" "${EXTRA_VARS[@]}" \
       -log log_$tag.lammps > screen_$tag.txt 2>&1

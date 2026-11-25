@@ -99,7 +99,13 @@ pair_coeff * * element1 element2 ...      # 원자 타입마다 원소 하나
 damping 이름을 `zero`가 아니라 `original`로 한 것은, `zero`가 LAMMPS pair style 이름이라
 `pair_style hybrid`의 인자 목록을 갈라놓기 때문이다.
 
-[examples/](examples/)를 참고한다.
+[examples/](examples/)를 참고한다. 벤치 구조의 가장 작은 셀 3개가 들어 있다(더 큰 계는 복제해서 만든다).
+
+| 파일 | 원자 | 셀 (Å) | 종류 |
+|---|---|---|---|
+| `slab_pe.data` | 392 | 11.455 × 14.881 × 120 | 1 Al, 2 C, 3 H (Al(111) 4층 = molecule 0, MD에서 고정; 위에 비정질 폴리에틸렌) |
+| `water64.data` | 192 | 12.43 정육면체 | 1 O, 2 H (H2O 64개, 0.997 g/cc) |
+| `hea_fcc_n4_256.data` | 256 | 14.4 정육면체 | 1 Cr, 2 Mn, 3 Fe, 4 Co, 5 Ni (fcc, a = 3.60 Å) |
 
 ## 최적화
 
@@ -205,7 +211,7 @@ lib/            C API를 가진 독립 공유 라이브러리 (libkangd3.so)
 python/         Python 패키지 kangd3 (ctypes, ASE calculator)와 테스트
 install.sh      LAMMPS 소스 트리에 설치
 docs/           README에 쓰는 그림
-examples/       LAMMPS 입력 파일과 테스트 구조
+examples/       LAMMPS 입력 파일과 벤치 구조 3개
 test/           simple-dftd3와 비교하는 CPU 테스트
 tools/          파라미터 생성기(dftd3-lib 기반), 보고서 스크립트
 contrib/slurm/  SLURM 클러스터용 빌드/검증/벤치마크 스크립트 예 (설치에는 필요 없음).

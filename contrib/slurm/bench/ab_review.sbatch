@@ -15,7 +15,7 @@
 here=${SLURM_SUBMIT_DIR:?}
 source "$here/../validate/env_d3only.sh"
 bdir=$(dirname "$LMP_BIN")
-data=$here/../../../examples/al_slab_hydrocarbon.data
+data=$here/../../../examples/slab_pe.data
 out=$here/ab_review.${SLURM_JOB_ID:-manual}
 mkdir -p "$out"; cd "$out"
 

@@ -1,10 +1,10 @@
-# KANG-D3 example: D3 dispersion alone on the 1,002-atom Al slab + hydrocarbon test structure.
+# KANG-D3 example: D3 dispersion alone on the 392-atom Al(111) slab + polyethylene test structure (slab_pe.data).
 # Run (one MPI rank, one GPU):   lmp -in in.d3_only.lmp
 units         metal
 boundary      p p p
 atom_style    molecular
 atom_modify   map yes
-read_data     al_slab_hydrocarbon.data
+read_data     slab_pe.data
 
 # Becke-Johnson damping, PBE parameters, VASP default cutoffs (50.2 A, 20.0 A)
 pair_style    d3/kang bj pbe

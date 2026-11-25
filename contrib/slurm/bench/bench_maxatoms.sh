@@ -3,8 +3,8 @@
 #   sbatch --partition=bw300 submit_maxatoms.sbatch      (NS="29 40 ..." to change the sizes)
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 source "$here/../validate/env_d3only.sh"
-data=${DATA:-$here/../../../examples/hea_fcc_4000.data}   # fcc CrMnFeCoNi, 4000 atoms, 36 A cube
-NS=${NS:-6 8 10 12 14 16 18 20 24 28 32}
+data=${DATA:-$here/../../../examples/hea_fcc_n4_256.data}   # fcc CrMnFeCoNi, 256 atoms, 14.4 A cube
+NS=${NS:-15 20 25 30 35 40 50 60 70 80}
 KC="cutoff 50.2021628 cn_cutoff 21.1670904"
 out=maxatoms.$ARCH.${SLURM_JOB_ID:-manual}; mkdir -p $out; cd $out
 { echo "arch=$ARCH job=${SLURM_JOB_ID:-manual} $(date +%F_%T) commit=$(git -C $here rev-parse --short HEAD)"
@@ -15,7 +15,7 @@ for n in $NS; do
   timeout 3000 "$LMP_BIN" -in $here/in.maxatoms.lmp -var data $data -var n $n -var elems "Cr Mn Fe Co Ni" \
     -var d3args "d3/kang bj pbe $KC timing yes" -var nsteps 5 -log log_$n.lammps > screen_$n.txt 2>&1
   rc=$?; kill $mon 2>/dev/null; wait $mon 2>/dev/null
-  atoms=$((n*n*n*${ATOMS_PER_CELL:-4000})); peak=$(sort -n mem_$n.txt | tail -1)
+  atoms=$((n*n*n*${ATOMS_PER_CELL:-256})); peak=$(sort -n mem_$n.txt | tail -1)
   if [ $rc = 0 ] && grep -q "Total wall time" screen_$n.txt; then
     ms=$(grep -E "^Loop time" screen_$n.txt | tail -1 | awk "{printf \"%.1f\", \$4/5*1000}"); st=ok
   else ms=-; st=FAIL; fi
