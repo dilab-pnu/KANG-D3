@@ -13,6 +13,11 @@ Pressure P = -tr(sigma)/3, sigma = (1/V) dE/d(strain) (ASE sign), reported in ba
 The reference stress sign is checked against a finite difference of the reference energy under
 hydrostatic strain, so a convention error cannot hide behind the comparison.
 
+KANG-D3 library: build it with -DKANGD3_PARAM_AU_TO_ANG=0.529177210903 (contrib/slurm/bench/submit_compare_atm.sbatch
+does), because simple-dftd3 converts the tabulated radii with the CODATA Bohr radius and the default
+build with 0.52917726. This removes the constant offset (ATM part agrees to ~1e-9 eV); a ~1e-6 eV
+residual in the two-body part remains from the rounded r2r4 tables.
+
 Needs: pip install dftd3 (conda env d3cmp), libkangd3.so (python/kangd3), and for lasp_d3
 LASPD3_LIB=/path/to/libd3.so (contrib/slurm/build/build-laspd3.sh). Missing codes are skipped.
 LASP-D3 multiplies the CN counting function by tanh^3(Rcn - r), so its energy differs slightly

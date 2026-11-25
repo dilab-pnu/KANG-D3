@@ -6,7 +6,7 @@
 One figure: columns = energy per atom, largest force error, pressure; rows = total D3+ATM and the
 ATM part alone. Groups from left to right: simple-dftd3 (the reference, fp64, error 0 by definition),
 KANG-D3 fp64, KANG-D3 fp32, LASP-D3 fp32. One bar per structure; log scale, |error|.
-KANG-D3 fp64 differs from simple-dftd3 only by the unit constants (hartree, bohr) it uses.
+KANG-D3 is built with the CODATA Bohr radius for the tabulated radii (simple-dftd3 does the same).
 """
 import json
 import sys
