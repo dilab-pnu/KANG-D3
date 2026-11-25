@@ -1,9 +1,10 @@
 #!/bin/bash
 # Symmetrix (MACE float32) + D3 over system size: MLIP alone, + SevenNet d3, + d3/kang fp32.
 #   bash bench_sym.sh            (inside a GPU job; see submit_bench.sbatch)
+# Size ladder k = 1 2 3 4 6 8 12 16 24 32 48 64 (all scripts); every structure stops near 100k atoms here.
 # Env (optional): STRUCT (slab | hea | water, default slab): slab = slab_pe.data replicated k x k x 1 (392 atoms/cell),
 #                   hea = hea_fcc_n4_256.data k x k x k (256), water = water64.data k x k x k (192),
-#                 SIZES (k values; defaults slab "1 2 3 4 6 8 12 16", hea "1 2 3 4 6 8 10", water "1 2 3 4 6 8 10"),
+#                 SIZES (k values; defaults slab "1 2 3 4 6 8 12 16", hea "1 2 3 4 6 8", water "1 2 3 4 6 8"),
 #                 NSTEPS (20), TLIMIT (seconds per run, 1200),
 #                 VARIANTS (default "0 1 2 3" = MLIP alone, + d3, + d3/kang thread, + d3/kang block).
 set -o pipefail
@@ -14,8 +15,8 @@ read -r -a lmp_args <<< "$LMP_ARGS"
 struct=${STRUCT:-slab}
 case $struct in
   slab)  data=$here/../../../examples/slab_pe.data;        elems="Al C H";         nzmode=one;  defsizes="1 2 3 4 6 8 12 16" ;;
-  hea)   data=$here/../../../examples/hea_fcc_n4_256.data; elems="Cr Mn Fe Co Ni"; nzmode=same; defsizes="1 2 3 4 6 8 10" ;;
-  water) data=$here/../../../examples/water64.data;        elems="O H";           nzmode=same; defsizes="1 2 3 4 6 8 10" ;;
+  hea)   data=$here/../../../examples/hea_fcc_n4_256.data; elems="Cr Mn Fe Co Ni"; nzmode=same; defsizes="1 2 3 4 6 8" ;;
+  water) data=$here/../../../examples/water64.data;        elems="O H";           nzmode=same; defsizes="1 2 3 4 6 8" ;;
   *) echo "STRUCT must be slab, hea or water"; exit 1 ;;
 esac
 sizes=${SIZES:-$defsizes}

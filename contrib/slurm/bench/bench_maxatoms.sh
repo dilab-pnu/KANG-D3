@@ -4,7 +4,7 @@
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 source "$here/../validate/env_d3only.sh"
 data=${DATA:-$here/../../../examples/hea_fcc_n4_256.data}   # fcc CrMnFeCoNi, 256 atoms, 14.4 A cube
-NS=${NS:-15 20 25 30 35 40 50 60 70 80}
+NS=${NS:-16 24 32 48 64 96}
 KC="cutoff 50.2021628 cn_cutoff 21.1670904"
 out=maxatoms.$ARCH.${SLURM_JOB_ID:-manual}; mkdir -p $out; cd $out
 { echo "arch=$ARCH job=${SLURM_JOB_ID:-manual} $(date +%F_%T) commit=$(git -C $here rev-parse --short HEAD)"

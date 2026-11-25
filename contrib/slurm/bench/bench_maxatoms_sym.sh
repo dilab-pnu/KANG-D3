@@ -5,7 +5,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 BENCH_ENGINE=sym; source "$here/../validate/env_sym.sh"
 read -r -a lmp_args <<< "$LMP_ARGS"
 data0=${DATA:-$here/../../../examples/slab_pe.data}   # 392 atoms, 11.455 x 14.881 x 120 A, Al(111) 4 layers fixed, amorphous polyethylene
-NS=${NS:-8 12 16 20 24 32 40 48 64}
+NS=${NS:-16 24 32 48 64}
 KC="cutoff 50.2021628 cn_cutoff 21.1670904"
 out=maxatoms_sym.$ARCH.${SLURM_JOB_ID:-manual}; mkdir -p $out; cd $out
 { echo "arch=$ARCH job=${SLURM_JOB_ID:-manual} $(date +%F_%T) commit=$(git -C $here rev-parse --short HEAD) model=$MODEL"
