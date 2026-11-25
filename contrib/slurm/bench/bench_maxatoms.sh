@@ -5,9 +5,10 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 source "$here/../validate/env_d3only.sh"
 data=${DATA:-$here/../../../examples/hea_fcc_n4_256.data}   # fcc CrMnFeCoNi, 256 atoms, 14.4 A cube
 NS=${NS:-16 24 32 48 64 96}
-KC="cutoff 50.2021628 cn_cutoff 21.1670904"
-out=maxatoms.$ARCH.${SLURM_JOB_ID:-manual}; mkdir -p $out; cd $out
-{ echo "arch=$ARCH job=${SLURM_JOB_ID:-manual} $(date +%F_%T) commit=$(git -C $here rev-parse --short HEAD)"
+source "$here/atm_options.sh"
+out=maxatoms.$atm_tag.$ARCH.${SLURM_JOB_ID:-manual}; mkdir -p $out; cd $out
+{ echo "atm=$atm rcut3=$rcut3"
+  echo "arch=$ARCH job=${SLURM_JOB_ID:-manual} $(date +%F_%T) commit=$(git -C $here rev-parse --short HEAD)"
   nvidia-smi --query-gpu=name,memory.total --format=csv,noheader; } | tee info.txt
 printf "%-5s %-10s %-8s %-10s %s\n" n atoms status ms_per_step peak_MiB | tee summary.txt
 for n in $NS; do

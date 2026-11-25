@@ -26,12 +26,13 @@ names=(mlip mlip+d3 mlip+kang_thread mlip+kang_block mlip+kang_auto)
 pairfiles=(symonly sym sym sym sym)
 d3names=(none d3 d3/kang d3/kang d3/kang)
 # d3/kang cutoffs in Angstrom, set to the same values as the SevenNet reference (50.2022 / 21.1671 A)
-KC="cutoff 50.2021628 cn_cutoff 21.1670904"
+source "$here/atm_options.sh"
 args=("" "d3 9000 1600 damp_bj pbe" "d3/kang bj pbe $KC kernel thread timing yes" "d3/kang bj pbe $KC kernel block timing yes" "d3/kang bj pbe $KC timing yes")
 
 run_dir=$(mktemp -d "${SLURM_SUBMIT_DIR:-$PWD}/benchsym.$ARCH.${SLURM_JOB_ID:-manual}.XXXXXX")
 cd "$run_dir"
-{ echo "struct=$struct engine=sym arch=$ARCH job=${SLURM_JOB_ID:-manual} date=$(date '+%F %T') nsteps=$nsteps"
+{ echo "atm=$atm rcut3=$rcut3"
+  echo "struct=$struct engine=sym arch=$ARCH job=${SLURM_JOB_ID:-manual} date=$(date '+%F %T') nsteps=$nsteps"
   echo "lammps=$(readlink -f "$LMP_BIN")"
   echo "model=$MODEL"
   echo "KANG-D3 commit=$(git -C "$repo" rev-parse --short HEAD 2>/dev/null)"
@@ -62,5 +63,5 @@ for n in $sizes; do
 done
 python3 "$repo/tools/report_bench.py" "$run_dir" | tee summary.txt
 mkdir -p "$repo/results"
-cp summary.txt "$repo/results/bench_sym_${struct}_${ARCH}_${SLURM_JOB_ID:-manual}.txt"
-echo "summary copied to results/bench_sym_${struct}_${ARCH}_${SLURM_JOB_ID:-manual}.txt"
+cp summary.txt "$repo/results/bench_sym_${struct}_${ARCH}_${atm_tag}_${SLURM_JOB_ID:-manual}.txt"
+echo "summary copied to results/bench_sym_${struct}_${ARCH}_${atm_tag}_${SLURM_JOB_ID:-manual}.txt"

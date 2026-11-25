@@ -23,12 +23,13 @@ nsteps=${NSTEPS:-20}
 tlimit=${TLIMIT:-1200}
 names=(ref kang_thread kang_block kang_auto)
 # d3/kang cutoffs in Angstrom, set to the same values as the SevenNet reference (50.2022 / 21.1671 A)
-KC="cutoff 50.2021628 cn_cutoff 21.1670904"
+source "$here/atm_options.sh"
 args=("d3 9000 1600 damp_bj pbe" "d3/kang bj pbe $KC kernel thread timing yes" "d3/kang bj pbe $KC kernel block timing yes" "d3/kang bj pbe $KC timing yes")
 
 run_dir=$(mktemp -d "${SLURM_SUBMIT_DIR:-$PWD}/benchd3.$ARCH.${SLURM_JOB_ID:-manual}.XXXXXX")
 cd "$run_dir"
-{ echo "struct=$struct engine=d3only arch=$ARCH job=${SLURM_JOB_ID:-manual} date=$(date '+%F %T') nsteps=$nsteps"
+{ echo "atm=$atm rcut3=$rcut3"
+  echo "struct=$struct engine=d3only arch=$ARCH job=${SLURM_JOB_ID:-manual} date=$(date '+%F %T') nsteps=$nsteps"
   echo "lammps=$(readlink -f "$LMP_BIN")"
   echo "KANG-D3 commit=$(git -C "$repo" rev-parse --short HEAD 2>/dev/null)  $(git -C "$repo" status --short src/ 2>/dev/null | tr '\n' ' ')"
   nvidia-smi --query-gpu=name,memory.total --format=csv,noheader; } | tee info.txt
@@ -58,5 +59,5 @@ for n in $sizes; do
 done
 python3 "$repo/tools/report_bench.py" "$run_dir" | tee summary.txt
 mkdir -p "$repo/results"
-cp summary.txt "$repo/results/bench_d3_${struct}_${ARCH}_${SLURM_JOB_ID:-manual}.txt"
-echo "summary copied to results/bench_d3_${struct}_${ARCH}_${SLURM_JOB_ID:-manual}.txt"
+cp summary.txt "$repo/results/bench_d3_${struct}_${ARCH}_${atm_tag}_${SLURM_JOB_ID:-manual}.txt"
+echo "summary copied to results/bench_d3_${struct}_${ARCH}_${atm_tag}_${SLURM_JOB_ID:-manual}.txt"

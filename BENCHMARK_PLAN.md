@@ -1,0 +1,103 @@
+# KANG-D3 ATM 벤치마크 플랜 (다른 AI 전달용)
+
+작성: 2026-11-25. 저장소 `polar2251/KANG-D3`, 브랜치 `develop`(caff66d)에서 시작한다.
+용어: **저장소**=GitHub, **로컬**=PC(`C:\Users\yeol\Desktop\my_work\1_KANG_D3\1_KANG-D3_git`), **서버**=`ssh hpc`.
+
+## 0. 목표
+
+pair_style `d3/kang`(GPU DFT-D3)에 추가한 ATM(3체) 항의 **속도·메모리·규모**를 측정한다. 정확도는 이미 끝났다(§2).
+
+## 1. 지켜야 할 규칙 (사용자 지시)
+
+- 응답·문서: 한국어, 짧게(표·불릿). 에너지는 **eV**(kJ/mol 쓰지 않는다).
+- **최종 비교 벤치마크(A6000, maxq, Python 비교 등)는 맨 마지막.** 지금은 동작 확인용만 먼저.
+- `sbatch --time`은 예상의 **2~4배**로 넉넉하게. (TIMEOUT으로 재실행한 적이 있다.)
+- 서버: 로그인 노드에서 무거운 일 금지(`sbatch`). **큰 복사·tar·백업은 마스터(로그인) 노드에서**, 잡 안에서 하지 않는다(`cp -a`가 1시간 40분 멈춘 적 있음).
+- 삭제·덮어쓰기·대량 제출은 사용자에게 먼저 확인.
+- 커밋: 작성자 `Huiyeol Lee`, 커밋 한 번에만 `-c user.name="Huiyeol Lee" -c user.email=polar2251@users.noreply.github.com`. 커밋 메시지·PR 본문에 **Claude 표기 금지**(`Co-Authored-By`, "Generated with Claude Code" 등).
+- 브랜치 → PR로 올린다. 머지는 사용자가 말했을 때만.
+- ATM 비교는 **RTX 4090(`gpu` 파티션, sm89) 기준**으로만(사용자 결정). 다른 GPU는 마지막에 선택.
+- `examples/_structures.png`는 커밋하지 않는다. `results/*.txt`는 gitignore.
+
+## 2. 이미 된 것 (다시 하지 않는다)
+
+| 항목 | 결과 | 위치 |
+|---|---|---|
+| ATM 정확도 vs simple-dftd3(fp64, 기준) / LASP-D3 | KANG fp32: 힘 ≤1e-7 eV/Å, 압력 ≤2e-3 bar. LASP fp32: 힘 ≤2.6e-5 eV/Å | `results/atm_compare.json/.png`, `contrib/compare/compare_atm.py`, `plot_atm.py` |
+| ATM 속도 (4090, E+F+응력 1회) | KANG fp32 ATM 켬 50~66 ms, LASP 1.9~3.2 s, simple-dftd3(CPU) 21~26 s | `results/atm_time.json`, `contrib/compare/time_atm.py` |
+| 후보 선정·torch-dftd 제외 이유 | torch-dftd는 삼체 조합을 전부 메모리에 올려 4090(24 GB)에서 OOM | `contrib/compare/ATM_candidates.md` |
+| ATM 이웃 수 계산 오버헤드 | 건너뛰어도 1.2~1.7 % 절감 → 개선하지 않기로 함 | (기록만) |
+
+주의: 위 속도 표에서 KANG·LASP는 fp32, simple-dftd3는 fp64 CPU(2스레드)라 **정밀도·장치가 같지 않다**. simple-dftd3는 참고용.
+
+## 3. 구조와 크기 사다리
+
+구조(`examples/`, 서버 `~/1_KANG_D3/develop/examples/`):
+
+| 이름 | 원자 | 셀 | 복제 |
+|---|---|---|---|
+| `slab_pe.data` | 440 (Al 6층 + 폴리에틸렌, 타입 1 Al/2 C/3 H) | 11.455 × 14.881 × 160 Å | k×k×1 |
+| `water85.data` | 255 (O/H) | 13.66 Å 정육면체 | k×k×k |
+| `hea_fcc_n4_256.data` | 256 (Cr Mn Fe Co Ni) | 14.4 Å 정육면체 | k×k×k |
+
+사다리 k = 1 2 3 4 6 8 12 16 24 32 48 64 (모든 스크립트 공통).
+- `bench_sym.sh`(MACE+D3): slab 1–16, hea/water 1–8 (~10만 원자까지).
+- `bench_d3.sh`(D3만): slab 1–48, hea/water 1–16 (~100만 원자까지).
+- `bench_maxatoms.sh`(HEA n×n×n): NS = 16 24 32 48 64 96.
+- `bench_maxatoms_sym.sh`(slab n×n×1): NS = 16 24 32 48 64.
+
+컷오프(전 코드 동일): 분산 50.2021628 Å, CN 21.1670904 Å, ATM 21.1670904 Å.
+pair_style 옵션: `d3/kang bj pbe cutoff 50.2021628 cn_cutoff 21.1670904 three_body yes rcut3 21.1670904 [timing yes]`.
+(`rcut3` 기본값은 min(21.1670904, cn_cutoff), cn_cutoff를 넘을 수 없다.)
+
+## 4. 서버 환경
+
+- GPU 파티션: `gpu`(4090, sm89), `a6000`(sm86), `bw300`/`bw600`(sm120). 스크립트는 파티션에서 ARCH를 자동 결정(`contrib/slurm/site.sh`).
+- **ATM이 들어 있는 LAMMPS 빌드(sm89만):**
+  - D3만: `~/lammps/build-d3only-atm-sm89/…/bin/lmp`
+  - Symmetrix 0.1.2 + ATM: `~/lammps/build-sym-0.1.2-atm-sm89/lammps-install/bin/lmp`  (**기준선**)
+  - Symmetrix 0.2.0 + ATM: `~/lammps/build-sym-0.2.0-sm89/lammps-install/bin/lmp` (2026-11-25 새로 빌드, 테스트 전. 이전 설치는 `lammps-install.bak`. 알려진 NVRTC 버그가 있어 JIT 오류가 나면 그 문제일 수 있다)
+  - sm86/sm120 빌드에는 ATM이 없다(필요하면 새로 빌드).
+- 스크립트의 빌드 선택: `LMP_BIN=<위 경로>` 환경변수로 덮어쓴다. 0.2.0은 `KANGD3_SYM_VER=0.2.0`도 가능.
+- Python 비교 환경: conda `d3cmp`(dftd3), `mace`. 라이브러리 `python/kangd3/libkangd3.so`. LASP-D3: `~/lammps/ext/LASP-D3/libd3.so`(fp32), double 빌드 `~/lammps/ext/LASP-D3_fp64/libd3.so`(`LASPD3_DOUBLE=1`).
+- 체크아웃: `~/1_KANG_D3/develop`(develop). 새 작업은 별도 worktree/브랜치. 서버 브랜치는 남겨 둔다.
+- 노드 주의: **n008은 빌드가 멈춘 적이 있다**(원인 미확인). 의심되면 `--exclude=n008`.
+- 서버에서 `sleep` 폴링 대신 `squeue`/`sacct` 확인, 끝날 때까지는 until 루프로 기다린다.
+
+## 5. 벤치마크 항목 (이 순서)
+
+**먼저 필요한 스크립트 수정(저장소 변경, 브랜치 `bench/atm-timing` 등):**
+`bench_d3.sh`, `bench_sym.sh`, `bench_maxatoms*.sh`에 환경변수 `ATM=1`을 추가해서 `d3args`에 `three_body yes rcut3 ${RCUT3:-21.1670904}`를 붙이고, 결과 파일명/`info.txt`에 `atm=on|off`, `rcut3`를 기록한다. 기본값은 `ATM=0`(기존 동작 유지). `report_bench.py`는 태그 `n<k>_<variant>` 형식을 파싱하므로 **태그 형식을 바꾸지 말 것**(구조·ATM 정보는 info.txt와 결과 파일명에).
+
+| # | 항목 | 어떻게 | 확인할 것 |
+|---|---|---|---|
+| B1 | 동작 확인(짧게) | 0.1.2+ATM 빌드로 `bench_d3.sh` STRUCT=slab SIZES="1 2" ATM=0/1 | ATM 켠 LAMMPS 실행이 에러 없이 돈다, 에너지가 단일점 결과와 맞다 |
+| B2 | D3만, 크기별 | `bench_d3.sh` 3구조 × ATM 끔/켬 × kang thread/block/auto | ms/step, ATM 켬/끔 비율, 규모 의존(원자당 이웃 수 때문에 컷오프 안 이웃 약 2300~4000개) |
+| B3 | MACE+D3 | `bench_sym.sh` 3구조 × (MLIP만, +d3, +d3/kang ATM 끔, +d3/kang ATM 켬) | ATM이 전체 시간에서 차지하는 비율 |
+| B4 | 최대 원자수 | `bench_maxatoms.sh`, `bench_maxatoms_sym.sh` ATM=1 | 메모리(ATM 리스트 상한 2 GiB 때문에 블록 수가 줄어든다), 실패 지점 |
+| B5 | rcut3 의존 | RCUT3 = 8 12 16 21.1670904, slab·water·hea 각 1 cell | 시간 vs rcut3, (정확도는 `D3CMP_RATM` 환경변수로 `compare_atm.py` 재사용) |
+| B6 | 정밀도 맞춘 비교 | `time_atm.py`에 KANG fp64, LASP double 추가해 같은 정밀도끼리 | fp64 vs fp64, fp32 vs fp32 표. simple-dftd3는 CPU 참고용 표기 |
+| B7 | Symmetrix 0.2.0 | B3를 0.2.0 빌드로 반복 | 0.1.2 대비 시간·에너지 차이, JIT 오류 여부 |
+| B8 | (마지막) 다른 GPU | `a6000`/`bw300`: ATM 빌드를 새로 만든 뒤 B2·B3 | 사용자가 요청할 때만 |
+
+공통 설정: `NSTEPS` 20(기본), 정적 원자(`STATIC=1` 기본), `TLIMIT` 1200 s/실행 → 큰 ATM 구성은 올려서 쓴다. `--time`은 예상의 2~4배. ATM 켠 100만 원자 규모는 호출당 분 단위일 수 있으니 B2의 ATM 켬 사다리는 **먼저 작은 크기로 시간을 재고** 상한을 정한다(처음부터 100만 원자로 가지 않는다).
+
+## 6. 결과 기록
+
+- 각 스크립트가 `results/bench_{d3,sym}_<struct>_<ARCH>_<JOB>.txt`를 만든다(gitignore). 의미 있는 요약은 표로 정리해 `results/*.json` 또는 `docs`에 커밋.
+- 보고 형식: 표 + 한 줄 해석. 측정하지 않은 것은 "미확인"으로 적는다. 추정과 실측을 구분한다.
+- 비교 상대·정밀도·장치·컷오프를 항상 표에 적는다(같은 조건이 아니면 "참고용").
+
+## 7. 하지 말 것
+
+- torch-dftd 등 수정해서 쓰기(수정 없이 쓸 수 없으면 제외로 기록).
+- 기준선을 0.2.0으로 바꾸기(기준선은 0.1.2, 0.2.0은 B7에서만 비교).
+- ATM drift(MD 중 에너지 보존) 측정: MACE 모델 특성이라 사용자가 제외했다.
+- 사용자 확인 없이 머지, 푸시된 이력 재작성, 서버 파일 삭제.
+
+
+## 8. 실행 및 판정 기준
+
+- B1은 D3 전용 sm89 ATM 바이너리, slab, auto 커널(`VARIANTS=3`), 정적 좌표, k=1·2에서 ATM 끔/켬을 각각 실행한다. 각 실행의 종료 코드, 원자 수, 유한한 step 0 PE(eV)를 확인한다. 같은 구조·컷오프의 단일점과 비교하고 복제 셀은 셀 수로 나눈다. 소스 커밋과 바이너리 경로를 함께 기록한다.
+- B2부터 동일한 크기·커널·정밀도의 켬/끔을 짝짓는다. 초기화와 run 0을 제외한 Loop time으로 ms/step을 구한다. B3의 Symmetrix 입력은 NVE이므로 정적 B2와 구분한다.
+- B4의 마지막 성공 크기와 첫 실패 크기, 시간 제한, CUDA 메모리 오류, 기타 실행 오류를 따로 기록한다. GPU 메모리는 샘플링 관측값이다.
