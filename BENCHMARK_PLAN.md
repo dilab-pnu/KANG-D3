@@ -112,3 +112,23 @@ RTX 4090, D3 전용 fp32 auto, 정적 slab, 2 steps. 바이너리 `~/lammps/buil
 | 1760 | -208.97793 | -202.00837 |
 
 네 실행 모두 rc=0. 440원자 ATM 기여는 +1.742390 eV. 기존 simple-dftd3 CPU fp64 단일점은 +1.742388 eV (서버 `~/1_KANG_D3/feature_atm/atm_compare_codata.txt`). 1760원자 PE를 4로 나누면 두 설정 모두 440원자 PE와 0.000001 eV 이내로 일치한다.
+
+## 9. 논문용 벤치마크 확정안 (2026-11-26)
+
+이 절은 앞 절의 개발용 사다리 및 기본값보다 논문 측정에서 우선한다. 기존 논문의 기여는 장거리 2체 D3의 셀 순회, 메모리 사용량 및 커널 튜닝이다. 그림 4–6과 표 2의 2체 기준을 재측정하고 표 3·그림 7에서 MACE 결합 효과를 갱신한다. ATM은 동일 좌표에서 측정하는 확장 항목이다.
+
+| 비교 | 대상과 측정값 |
+|---|---|
+| LAMMPS 2체 | RTX 4090에서 KANG auto, SevenNet, MarcD3 Kokkos half list. CPU dispersion/d3는 6 MPI rank 참고값. mix32와 fp64를 표시하고 ms/step과 idle 차감 peak MiB를 기록한다. |
+| Python 단일점 | KANG, LASP, torch-dftd, NVIDIA ALCHEMI 직접합. 정확도 기준은 CPU fp64 simple-dftd3. E/F/응력 출력을 맞춰 동기화된 ms/호출을 보고하고 기존 E/F 표와 출력 차이를 명시한다. FourierD3는 정확도 대비 속도 별도 비교. |
+| MACE | 0.1.2 LAMMPS 비교를 유지한다. 0.2.0 ASE에서 같은 MACE-MPA-0 medium 단독, 내장 D3Correction, KANG 2체, KANG 2체+ATM을 비교한다. 좌표 갱신·skin·그래프 재구축 횟수와 KANG 측까지 포함한 전체 스텝 시간을 기록한다. 내장 실공간 D3는 2체까지 지원한다. |
+| ATM | KANG과 LASP의 끔/켬을 같은 장치·출력·명목 정밀도끼리 측정하고 혼합 누산 및 LASP double 재빌드를 명시한다. E/F/응력의 2체, 전체, 차분을 simple-dftd3와 대조한다. torch-dftd OOM은 관측 조건을 병기한다. |
+| GPUMD (SI) | HEA 108원자와 32,000원자를 첫 시험점으로 한다. 5개 원소를 지원하는 동일 NEP에서 고정 좌표 D3 on/off 차분과 MACE+KANG의 대응 차분을 ms/step으로 비교한다. 같은 좌표 단일점에서 차분 E/F/virial을 먼저 검증한다. 엔진 전체 시간비와 백분율은 엔진 간 순위에 사용하지 않는다. |
+
+- PBE-D3(BJ), 분산 50.2021628 Å, CN 21.1670904 Å, ATM 사용 시 21.1670904 Å. 표준 조건 불일치(예: CN 처리)는 별도 표기한다. rcut3 민감도는 8, 12, 16, 21.1670904 Å로 별도 측정한다.
+- 기존 논문 재측정에는 SI S3 원본을 쓴다. HEA는 data/structures의 각 n별 독립 파일을 그대로 읽고 SIZES=1로 둔다. 물은 81원자 및 648원자 기준 셀, slab은 최종 1,002원자·60 Å 기준 셀이다. 기존 SI의 동일 좌표 160 Å slab 절차와 원본 로그를 대조한다. 주기경계를 가로지른 slab은 진공 확장 전에 연속된 좌표로 복원해야 한다.
+- 추가 구조는 440원자·160 Å slab, 255원자 water, 256원자 HEA로 표시한다. LASP 셀 리스트는 세 방향 수직 높이 모두 150.6064884 Å 이상에서 사용한다. 440원자 slab은 k=12와 16, 원고의 24.3 Å slab은 z=160 Å일 때 k=7부터 셀 리스트 조건을 충족한다. 실제 셀과 분기, 실패 이유를 기록한다.
+- 정적 D3는 원고 기준 측정 100 step, 일반 워밍업 20 step, KANG 60 step 이후 튜닝 종료 여부 확인, 단계 timing off. 독립 3회 중앙값과 범위를 기록한다. 원고 SI의 고비용 단회 예외는 각 행에 반복 수를 표시한다. 진단용 timing on은 별도 실행한다. MACE MD는 같은 초기 좌표·속도, 300 K NVE, 1 fs.
+- RTX 4090 한 장에서 같은 크기끼리 비교하고 2체와 ATM의 한계는 각각 찾는다. 입력 SHA256, 버전·빌드·GPU, 실패 코드, 마지막 성공·첫 실패와 실제 원자 수를 저장한다. 시간 제한과 OOM을 구분한다. 공통 조건별 가장 빠른 외부 구현과 가장 큰 규모까지 성공한 구현을 본문에 반영한다.
+- 순서: 구조와 소규모 정확도 확인 → 예비 측정 → 2체 재측정 → ATM 및 MACE → 최대 규모 → 외부 최종 비교. 대량 제출은 별도 확인 후 진행한다.
+- 첫 D3 시험은 bench_d3.sh에서 STRUCT=hea, DATA=<hea_fcc_n3_108.data 절대 경로>, SIZES=1, VARIANTS=3, STATIC=1, ATM=0 또는 1, WARMUP=60, NSTEPS=100, TIMING=no로 구성한다. D3-only sm89 ATM 바이너리를 LMP_BIN으로 지정한다. GPUMD NEP 모델 선정, 0.2.0 sm89 내장 D3 실행, 원고 slab 좌표 이력 검증은 예비 시험에서 확인한다.

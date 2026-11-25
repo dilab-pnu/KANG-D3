@@ -18,18 +18,27 @@ case $struct in
   water) data=$here/../../../examples/water85.data;        elems="O H";           nzmode=same; defsizes="1 2 3 4 6 8 12 16" ;;
   *) echo "STRUCT must be slab, hea or water"; exit 1 ;;
 esac
+data=$(realpath "${DATA:-$data}") || exit 1
+atomstyle=$(awk '$1 == "Atoms" && $2 == "#" {print $3; exit}' "$data")
+case $atomstyle in
+  atomic|molecular) ;;
+  *) echo "Expected Atoms # atomic or molecular in $data" >&2; exit 1 ;;
+esac
 sizes=${SIZES:-$defsizes}
 nsteps=${NSTEPS:-20}
 tlimit=${TLIMIT:-1200}
 names=(ref kang_thread kang_block kang_auto)
 # d3/kang cutoffs in Angstrom, set to the same values as the SevenNet reference (50.2022 / 21.1671 A)
 source "$here/atm_options.sh"
-args=("d3 9000 1600 damp_bj pbe" "d3/kang bj pbe $KC kernel thread timing yes" "d3/kang bj pbe $KC kernel block timing yes" "d3/kang bj pbe $KC timing yes")
+timing=${TIMING:-yes}
+args=("d3 9000 1600 damp_bj pbe" "d3/kang bj pbe $KC kernel thread timing $timing" "d3/kang bj pbe $KC kernel block timing $timing" "d3/kang bj pbe $KC timing $timing")
 
 run_dir=$(mktemp -d "${SLURM_SUBMIT_DIR:-$PWD}/benchd3.$ARCH.${SLURM_JOB_ID:-manual}.XXXXXX")
 cd "$run_dir"
 { echo "atm=$atm rcut3=$rcut3"
   echo "struct=$struct engine=d3only arch=$ARCH job=${SLURM_JOB_ID:-manual} date=$(date '+%F %T') nsteps=$nsteps"
+  echo "input=$data warmup=${WARMUP:-0} timing=$timing"
+  sha256sum "$data"
   echo "lammps=$(readlink -f "$LMP_BIN")"
   echo "KANG-D3 commit=$(git -C "$repo" rev-parse --short HEAD 2>/dev/null)  $(git -C "$repo" status --short src/ 2>/dev/null | tr '\n' ' ')"
   nvidia-smi --query-gpu=name,memory.total --format=csv,noheader; } | tee info.txt
@@ -48,7 +57,7 @@ for n in $sizes; do
     mon=$!
     start=$(date +%s.%N)
     timeout "$tlimit" "$LMP_BIN" -in "$here/bench.lmp" \
-      -var data "$data" -var nx "$n" -var ny "$n" -var nz "$nz" -var elems "$elems" -var lz 0 \
+      -var atomstyle "$atomstyle" -var warmup "${WARMUP:-0}" -var data "$data" -var nx "$n" -var ny "$n" -var nz "$nz" -var elems "$elems" -var lz 0 \
       -var d3args "${args[$k]}" -var nsteps "$nsteps" -var static "${STATIC:-1}" \
       -log log_$tag.lammps > screen_$tag.txt 2>&1
     rc=$?

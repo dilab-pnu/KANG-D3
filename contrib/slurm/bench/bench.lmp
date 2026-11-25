@@ -1,7 +1,8 @@
 # D3-only benchmark: replicate the test slab nx x ny x nz, then short NVE
 units         metal
 boundary      p p p
-atom_style    molecular
+variable      atomstyle index molecular
+atom_style    ${atomstyle}
 atom_modify   map yes
 newton        on
 read_data     ${data}
@@ -28,5 +29,6 @@ thermo        ${nsteps}
 # structure within a fraction of a ps, and the cost of a cell list changes with it.
 variable      static index 0
 if "${static} == 0" then "fix 1 all nve"
-run           0
+variable      warmup index 0
+run           ${warmup}
 run           ${nsteps}
