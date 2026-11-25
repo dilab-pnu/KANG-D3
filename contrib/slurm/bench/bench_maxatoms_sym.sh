@@ -6,9 +6,10 @@ BENCH_ENGINE=sym; source "$here/../validate/env_sym.sh"
 read -r -a lmp_args <<< "$LMP_ARGS"
 data0=${DATA:-$here/../../../examples/slab_pe.data}   # 440 atoms, 11.455 x 14.881 x 160 A, Al(111) 6 layers fixed, amorphous polyethylene
 NS=${NS:-16 24 32 48 64}
-KC="cutoff 50.2021628 cn_cutoff 21.1670904"
-out=maxatoms_sym.$ARCH.${SLURM_JOB_ID:-manual}; mkdir -p $out; cd $out
-{ echo "arch=$ARCH job=${SLURM_JOB_ID:-manual} $(date +%F_%T) commit=$(git -C $here rev-parse --short HEAD) model=$MODEL"
+source "$here/atm_options.sh"
+out=maxatoms_sym.$atm_tag.$ARCH.${SLURM_JOB_ID:-manual}; mkdir -p $out; cd $out
+{ echo "atm=$atm rcut3=$rcut3"
+  echo "arch=$ARCH job=${SLURM_JOB_ID:-manual} $(date +%F_%T) commit=$(git -C $here rev-parse --short HEAD) model=$MODEL"
   nvidia-smi --query-gpu=name,memory.total --format=csv,noheader; } | tee info.txt
 # 1) short NVT with MACE (Al fixed, hydrocarbons at 300 K, EQ_STEPS x 1 fs), 2) replicate the result
 mpirun -np 1 "$LMP_BIN" "${lmp_args[@]}" -in $here/in.equil.lmp -var here $here -var data $data0 -var out $PWD/equil.data \
