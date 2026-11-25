@@ -3,7 +3,7 @@
 Conventions: atom_style molecular, types 1 Al, 2 C, 3 H.
 validate/ replicates this cell to reach 2,004, 4,008, 6,012, ... atoms.
 
-Usage: python3 tools/make_lammps_data.py examples/al_slab_hydrocarbon.data
+Usage: python3 tools/make_lammps_data.py al_slab_hydrocarbon.data   (not part of examples/ any more)
 """
 import os
 import sys

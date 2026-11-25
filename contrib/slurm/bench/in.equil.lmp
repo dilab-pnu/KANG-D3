@@ -1,4 +1,4 @@
-# MACE (+ d3/kang) NVT equilibration of the slab: Al fixed, hydrocarbons at 300 K; writes ${out}
+# MACE (+ d3/kang) NVT equilibration of the slab: Al fixed, polymer at 300 K; writes ${out}
 units         metal
 boundary      p p p
 atom_style    molecular

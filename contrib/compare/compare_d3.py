@@ -5,8 +5,8 @@ peak GPU memory, and agreement with a reference.
     python3 compare_d3.py [--impl kangd3,kangd3_fp64,simple_dftd3,tad_dftd3,alchemi]
                           [--sizes s3,s5,n1,n2,n4,n10] [--repeat 5] [--out results.txt]
 
-Structures: s<m> = fcc Al, m x m x m cubic cells (4 m^3 atoms); n<k> = the 1,002-atom slab
-(examples/al_slab_hydrocarbon.data) replicated k x k. All periodic in x, y, z.
+Structures: s<m> = fcc Al, m x m x m cubic cells (4 m^3 atoms); n<k> = the 440-atom slab
+(examples/slab_pe.data, Al(111) + polyethylene) replicated k x k. All periodic in x, y, z.
 Method: D3(BJ), PBE, two-body only, cutoffs 50.2 A (dispersion) and 20.0 A (CN); change with
 --cutoff/--cn-cutoff. s38 (219k atoms, 154 A cube) is the smallest fcc cell in which LASP-D3 uses
 its cell list at the default cutoff (it falls back to a full loop if any box height < 3 cutoffs).
@@ -95,7 +95,7 @@ def structure(tag):
         pos = ((g[:, None, :] + basis[None]).reshape(-1, 3)) * a
         return np.full(len(pos), 13), pos, np.eye(3) * a * m
     k = int(tag[1:])
-    z, pos, cell = read_lammps_data(REPO / "examples" / "al_slab_hydrocarbon.data")
+    z, pos, cell = read_lammps_data(REPO / "examples" / "slab_pe.data")
     shifts = [cell[0] * i + cell[1] * j for i in range(k) for j in range(k)]
     pos = np.concatenate([pos + s for s in shifts])
     z = np.tile(z, k * k)

@@ -9,7 +9,7 @@
 #SBATCH --output=%x.%j.out
 #SBATCH --error=%x.%j.err
 # Submit from contrib/slurm/bench/:
-#   sbatch submit_bench.sbatch          D3 alone (d3 vs d3/kang)
+#   sbatch submit_bench.sbatch          D3 alone (d3 vs d3/kang)   STRUCT=slab|hea|water, SIZES="..." select structure and sizes
 #   sbatch submit_bench.sbatch sym      Symmetrix MACE alone / + d3 / + d3/kang
 #   sizes: SIZES="1 2 4 8" sbatch submit_bench.sbatch [sym]
 cd "${SLURM_SUBMIT_DIR:?}"

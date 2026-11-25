@@ -8,12 +8,12 @@
 #SBATCH --output=%x.%j.out
 #SBATCH --error=%x.%j.err
 # Smoke test: pair d3/kang with original / bj / zerom / bjm inside LAMMPS (fp32 only, RTX 4090) against
-# simple-dftd3 on examples/al_slab_hydrocarbon.data (PBE, cutoffs 50.2 / 20.0 A).
+# simple-dftd3 on examples/slab_pe.data (PBE, cutoffs 50.2 / 20.0 A).
 cd "${SLURM_SUBMIT_DIR:?}"
 here=$(pwd -P); repo=$(cd "$here/../../.." && pwd -P)
 source "${KANGD3_SITE:-$here/../site.sh}"
 source "$here/env_d3only.sh"
-data="$repo/examples/al_slab_hydrocarbon.data"
+data="$repo/examples/slab_pe.data"
 out="$repo/results/lmp_damping_${SLURM_JOB_ID}.txt"; mkdir -p "$repo/results"
 tmp=$(mktemp -d); cd "$tmp"
 {
@@ -40,9 +40,9 @@ python3 - "$data" <<'EOT'
 import sys, numpy as np
 from dftd3.interface import *
 L = open(sys.argv[1]).read().split('\n'); i = L.index('Atoms # molecular') + 2
-A = np.array([l.split() for l in L[i:i+1002]], float)
+A = np.array([l.split() for l in L[i:i+440]], float)
 Z = np.array([13, 6, 1])[A[:, 2].astype(int) - 1]; pos = A[:, 3:6]
-cell = np.diag([24.3, 24.3, 60.0]); B = 0.52917721090449243; H = 27.211386245988
+cell = np.diag([11.4551298552, 14.8806501874, 160.0]); B = 0.52917721090449243; H = 27.211386245988
 for name, P in [('original', ZeroDampingParam), ('bj', RationalDampingParam), ('zerom', ModifiedZeroDampingParam), ('bjm', ModifiedRationalDampingParam)]:
     m = DispersionModel(Z, pos / B, lattice=cell / B, periodic=np.array([True] * 3))
     m.set_realspace_cutoff(50.2 / B, 0.0, 20.0 / B)
