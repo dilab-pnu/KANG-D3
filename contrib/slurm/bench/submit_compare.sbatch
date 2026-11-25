@@ -21,6 +21,6 @@ kangd3_load_env "${KANGD3_CONDA_COMPARE:-$KANGD3_CONDA_MLIAP}"
 export PYTHONPATH="$repo/python"
 export OMP_NUM_THREADS=${SLURM_CPUS_PER_TASK:-1} OMP_STACKSIZE=512M
 ulimit -s unlimited 2>/dev/null || true
-: "${LASPD3_LIB:=${KANGD3_LASPD3_DIR:-$KANGD3_IF/ext/LASP-D3}/libd3.so}"; export LASPD3_LIB   # from build-laspd3.sh
+: "${LASPD3_LIB:=${KANGD3_LASPD3_DIR:-$KANGD3_IF/external/LASP-D3}/libd3.so}"; export LASPD3_LIB   # from build-laspd3.sh
 mkdir -p "$repo/results"
 exec python3 "$repo/contrib/compare/compare_d3.py" --out "$repo/results/compare_d3_${SLURM_JOB_ID:-manual}.txt" "$@"

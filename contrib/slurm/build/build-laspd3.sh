@@ -4,7 +4,7 @@
 # (contrib/compare/compare_d3.py, implementation "lasp_d3").
 #   bash contrib/slurm/build/build-laspd3.sh ARCH        e.g. sm89
 # Only the three CUDA sources of the library are compiled (no Fortran/C++ example programs).
-# Result: $KANGD3_IF/ext/LASP-D3/libd3.so  -> export LASPD3_LIB=<that path>
+# Result: $KANGD3_IF/external/LASP-D3/libd3.so  -> export LASPD3_LIB=<that path>
 set -eo pipefail
 arch=${1:?usage: build-laspd3.sh ARCH (e.g. sm89)}
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
@@ -12,7 +12,7 @@ source "${KANGD3_SITE:-$here/../site.sh}"
 kangd3_load_env ""
 export CUDA_HOME="$KANGD3_CUDA_HOME"
 export PATH="$CUDA_HOME/bin:$PATH"
-dst="${KANGD3_LASPD3_DIR:-$KANGD3_IF/ext/LASP-D3}"
+dst="${KANGD3_LASPD3_DIR:-$KANGD3_IF/external/LASP-D3}"
 if [ ! -d "$dst/.git" ]; then
   mkdir -p "$(dirname "$dst")"
   git clone https://github.com/LipidL/LASP-D3 "$dst"
