@@ -119,7 +119,7 @@ RTX 4090, D3 전용 fp32 auto, 정적 slab, 2 steps. 바이너리 `~/lammps/buil
 
 | 비교 | 대상과 측정값 |
 |---|---|
-| LAMMPS 2체 | RTX 4090에서 KANG auto, SevenNet, MarcD3 Kokkos half list. CPU dispersion/d3는 6 MPI rank 참고값. mix32와 fp64를 표시하고 ms/step과 idle 차감 peak MiB를 기록한다. |
+| LAMMPS 2체 | RTX 4090에서 KANG auto, SevenNet, MarcD3 Kokkos half list. CPU dispersion/d3는 6 MPI rank 참고값. 혼합정밀도(fp32)와 fp64를 표시하고 ms/step과 idle 차감 peak MiB를 기록한다. |
 | Python 단일점 | KANG, LASP, torch-dftd, NVIDIA ALCHEMI 직접합. 정확도 기준은 CPU fp64 simple-dftd3. E/F/응력 출력을 맞춰 동기화된 ms/호출을 보고하고 기존 E/F 표와 출력 차이를 명시한다. FourierD3는 정확도 대비 속도 별도 비교. |
 | MACE | 0.1.2 LAMMPS 비교를 유지한다. 주 MACE 및 KANG 비교는 0.1.2에서 수행한다. 내장 D3Correction만 0.2.0 ASE에서 측정하며, 보정 추가 비용을 위해 같은 0.2.0 ASE의 MACE 단독 대조군도 측정한다. 좌표 갱신·skin·그래프 재구축 횟수와 KANG 측까지 포함한 전체 스텝 시간을 기록한다. 내장 실공간 D3는 2체까지 지원한다. |
 | ATM | KANG과 LASP의 끔/켬을 같은 장치·출력·명목 정밀도끼리 측정하고 혼합 누산 및 LASP double 재빌드를 명시한다. E/F/응력의 2체, 전체, 차분을 simple-dftd3와 대조한다. torch-dftd OOM은 관측 조건을 병기한다. |
@@ -152,3 +152,34 @@ RTX 4090, D3 전용 fp32 auto, 정적 slab, 2 steps. 바이너리 `~/lammps/buil
 | + KANG 2체 및 ATM | 48.897 / 50.834 | +0.139591 / +0.139588 |
 
 로그 및 실행 스크립트: ~/1_KANG_D3/feature_atm/atm_sym_runs/version-9836. 짧은 slab 시험에서 에너지 차이는 유사하지만 MACE 단독 및 2체가 느려 기존 기준선을 유지한다. 서로 다른 버전 전체 시간비를 D3 구현 속도비로 해석하지 않는다.
+
+### 구현별 정밀도·컷오프·단위 기록
+
+| 구현 | 정밀도 | 컷오프 및 단위 변환 |
+|---|---|---|
+| KANG-D3 | 기본 모드는 혼합정밀도(옵션 fp32). 거리·감쇠·저장 배열은 single, C6 가중치 지수·정규화와 셀 사이 누산은 double. fp64 지원. 이전 실험 빌드의 별칭은 본문 표기에서 제외 | 입력 Å, 출력 eV. 0.52917726 Å/Bohr, 27.21138505 eV/Ha. ATM 검증용 KANGD3_PARAM_AU_TO_ANG=0.529177210903은 내부 테이블 변환 오버라이드로 별도 기록 |
+| SevenNet d3 (SI의 0.12.2.dev 소스) | CN·가중치 지수·C6 가중치는 double, 나머지는 single로 SI에 기록 | LAMMPS 입력 9000/1600 Bohr². sqrt 후 Å로 환산하면 약 50.20216/21.16709 Å. 공식 pair_d3.h의 double 상수 0.52917726 Å/Bohr, 27.21138505 eV/Ha. 바이너리는 소스 커밋과 함께 기록 |
+| MarcD3 / CPU dispersion/d3 | MarcD3 single/double 별도 빌드, 서버 둘 다 baf7e0d. CPU 버전은 double. Kokkos 정밀도 명칭과 실제 단계별 자료형을 구분 | LAMMPS metal에서 컷오프 Å. 기존 SI의 내부 상수 0.52917725 Å/Bohr, 27.21140795 eV/Ha. MarcD3 half list 및 newton on 기록 |
+| LASP-D3 | 기본 single 위주, 보상 합산 및 일부 double 상수. double은 별도 빌드이며 f 접미사 리터럴은 single로 반올림 | C API 컷오프 Bohr, 좌표·셀 Å, 출력 eV. 소스 리터럴 0.52917726f, 27.211396641308f. CN 경계 tanh³ 가중치와 CELL_LIST/ALL_ITERATE 분기 기록 |
+| simple-dftd3 | CPU fp64 | 라이브러리 입력 Bohr, 출력 Ha. 내부 테이블의 CODATA Bohr 0.529177210903과 기존 비교 래퍼의 0.52917726 / 27.21138505를 각각 기록 |
+| torch-dftd | torch float32/float64. 기존 비교 래퍼의 기본 dtype과 실제 실행 dtype 기록 | ASE 래퍼에서 분산·CN 입력 Å. 공식 소스는 좌표·셀에 0.52917726, 출력에 27.21138505를 적용하고 컷오프는 별도로 ase.units.Bohr를 사용. 기본 분산/CN은 95/40 Bohr, CN이 분산보다 크면 분산값으로 제한. 사용 ASE 버전과 Bohr 실제값을 기록. ATM은 기존 조건에서 OOM 기록 |
+| ALCHEMI direct-sum / FourierD3 | 기존 직접합은 float32 텐서, 추가 dtype은 설치 버전에 맞춰 확인 | 직접합 기존 어댑터는 Bohr/Ha, 공통 변환 상수 사용. 분산 리스트 전체에서 CN을 세므로 기존 50.2 Å 실행은 독립 CN 21.1671 Å 조건과 다름. 공식 벤치마크는 FP32, 분산 15/25 Å 및 E/F/CN, 이웃 목록 생성 시간 제외. 공식 API는 compute_virial=True도 지원. 기존 래퍼와 측정 범위를 함께 기록. FourierD3는 기존 CN 6 Å·메시 조건을 별도 기록 |
+| Symmetrix-XL v0.2.0 내장 실공간 D3 | 공식 FP32/FP64 백엔드. 실제 CUDA 모드별 확인 | 분산·CN을 독립 지정, 입력 Å, 출력 eV. 공식 provenance 0.52917726 Å/Bohr 및 27.21138505 eV/Ha. 기본 40 Bohr 환산값과 명시 입력값 구분 |
+| GPUMD v5.9.1 | CUDA D3의 PBE 파라미터·컷오프·CN·C6 참조·CN 미분 보조 배열·작은 셀 변위 배열은 float. 좌표·최종 E/F/virial 버퍼는 double | 분산·CN 입력 Å. D3 소스의 Bohr=0.5291772575069165f, Bohr2=0.280028569862541f, HartreeBohr6=0.597527426643772f. HEA 소형 셀의 10,000 이웃 상한으로 12/6 Å 검증, 표준 50 Å와 별도 |
+
+- 원시 실행별로 구현 버전·빌드 플래그, 입력 인자 문자열, 내부 단위로 변환한 실제 반경, 좌표·테이블·출력 변환 상수, 출력 단위와 응력 부호, 원본 E/F/virial을 저장한다. 압력과 응력 비교는 셀 부피 및 부호 규약을 기록한다.
+- 주 조건 50.2021628/21.1670904 Å와 기존 50.2/20.0 Å, GPUMD 12/6 Å, FourierD3 CN 6 Å를 각각 표기한다. 기존 compare_d3.py는 50.2/20.0이 기본이므로 주 비교는 명시 인자로 실행한다.
+- 출력 환산만 다를 때는 원시값과 공통 상수로 재환산한다. 내부 좌표·테이블 변환, 컷오프, CN 스위칭, 정밀도 또는 합산 순서가 다르면 동일 조건에서 재계산하거나 차이를 그대로 보고한다.
+- 근거: 원고 SI S1/S4/S7, precision_naming.md, contrib/compare/compare_d3.py 및 compare_atm.py, LASP src/d3.cu, GPUMD src/force/dftd3para.cuh, Symmetrix v0.2.0 dispersion_parameter_provenance.hpp. 미확인 항목은 설치 소스 및 실제 실행 로그 검증 후 확정한다.
+
+공식 소스 및 문서
+
+- KANG-D3 develop 860f1e3의 README 및 src/d3_kang_core.h를 현재 기준으로 사용한다. README의 이름은 mixed precision(옵션 fp32)과 fp64다. data/precision_naming.md의 3mix32는 이전 기록이다.
+- SevenNet https://github.com/MDIL-SNU/SevenNet/tree/main/sevenn/pair_e3gnn 및 https://sevennet.readthedocs.io/en/latest/user_guide/d3.html
+- torch-dftd https://github.com/pfnet-research/torch-dftd/blob/master/torch_dftd/nn/dftd3_module.py 및 https://github.com/pfnet-research/torch-dftd/blob/master/torch_dftd/functions/dftd3.py
+- LASP https://github.com/LipidL/LASP-D3/blob/ef0fa8f8bf756dbfe73eac1f3cd2f0396a6d8d3a/src/d3.cu
+- GPUMD https://github.com/brucefan1983/GPUMD/tree/v5.9.1/src/force (dftd3.cuh, dftd3.cu, dftd3para.cuh)
+- MarcD3 https://github.com/lammps/lammps/pull/5056 및 CPU https://docs.lammps.org/pair_dispersion_d3.html
+- simple-dftd3 https://github.com/dftd3/simple-dftd3/blob/main/src/dftd3/data/vdwrad.f90 (mctc_io_convert의 aatoau 사용)
+- Symmetrix https://github.com/bonan-group/symmetrix-xl/blob/v0.2.0/libsymmetrix/source/dispersion_parameter_provenance.hpp
+- ALCHEMI https://github.com/NVIDIA/nvalchemi-toolkit-ops/blob/main/docs/benchmarks/dftd3.md
