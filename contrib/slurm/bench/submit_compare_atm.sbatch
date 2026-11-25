@@ -26,7 +26,7 @@ nvcc -O3 -std=c++17 --fmad=true --expt-relaxed-constexpr -arch="sm_${arch#sm}" -
   -DKANGD3_PARAM_AU_TO_ANG=0.529177210903 -shared -Xcompiler -fPIC,-fopenmp \
   -I "$repo/src" -I "$repo/lib" "$repo/lib/kangd3_capi.cu" -o "$out/libkangd3.so" || exit 1
 export KANGD3_LIB="$out/libkangd3.so" PYTHONPATH="$repo/python"
-: "${LASPD3_LIB:=${KANGD3_LASPD3_DIR:-$KANGD3_IF/ext/LASP-D3}/libd3.so}"; export LASPD3_LIB
+: "${LASPD3_LIB:=${KANGD3_LASPD3_DIR:-$KANGD3_IF/external/LASP-D3}/libd3.so}"; export LASPD3_LIB
 export OMP_NUM_THREADS=${SLURM_CPUS_PER_TASK:-1} OMP_STACKSIZE=512M
 ulimit -s unlimited 2>/dev/null || true
 python3 "$repo/contrib/compare/compare_atm.py" --out "$out/atm_compare.txt" --json "$out/atm_compare.json" "$@"
