@@ -166,6 +166,7 @@ def main():
     args = ap.parse_args()
     lines = []
     store = {}
+    errs = {}                                               # error of each code against the reference
 
     def out(s=""):
         print(s, flush=True)
@@ -204,6 +205,7 @@ def main():
             res[name] = (a1, a0)
             part = lambda x, y: (x[0] - y[0], x[1] - y[1], x[2] - y[2])     # noqa: E731
             for label, m in (("total", metrics(a1, r1, n)), ("ATM part", metrics(part(a1, a0), part(r1, r0), n))):
+                errs.setdefault(p.name, {}).setdefault(label, {})[name] = {k: float(v) for k, v in m.items()}
                 out(f"  {name:<12} {label:<9} {m['dE']:11.3e} {m['dE_atom']:11.3e} {m['dF']:14.3e} {m['relF']:9.2e} "
                     f"{m['dP']:10.3e} {m['dS']:17.3e}")
     # pairwise differences between the codes (KANG-D3 fp32 in the middle); ATM part = with - without
@@ -220,7 +222,7 @@ def main():
                     out(f"  {sname:<22} {a:>12} - {b:<12} {label:<9} dE/N {m['dE_atom']:10.3e} meV  max dF {m['dF']:10.3e} eV/A  dP {m['dP']:10.3e} bar")
     if args.json:
         import json
-        Path(args.json).write_text(json.dumps(js, indent=1))
+        Path(args.json).write_text(json.dumps({"pairs": js, "errors": errs}, indent=1))
     if args.out:
         Path(args.out).write_text("\n".join(lines) + "\n")
 
