@@ -18,6 +18,7 @@ struct kangd3_calc {
     kangd3::Engine eng;
     std::string err;
     bool device_ready = false;
+    double rcut3 = 0.0;           // ATM cutoff in Angstrom; <= 0: min(21.1670904, CN cutoff)
 };
 
 namespace {
@@ -92,6 +93,14 @@ int kangd3_set_options(kangd3_calc *c, int fp64, int kernel, int threads_per_ato
     });
 }
 
+int kangd3_set_atm(kangd3_calc *c, int on, double rcut3) {
+    return guarded(c, [&] {
+        c->eng.atm = on != 0;
+        c->rcut3 = rcut3;
+        c->eng.reset_tuning();
+    });
+}
+
 int kangd3_set_tuning(kangd3_calc *c, int prune, int fast_math) {
     return guarded(c, [&] {
         c->eng.prune = (prune == 2) ? 2 : (prune != 0);
@@ -133,6 +142,10 @@ int kangd3_compute(kangd3_calc *c, int n, const double *positions, const int *ty
             g.init_device();
             c->device_ready = true;
         }
+        if (g.atm) {                          // rthr3 follows the cutoffs set so far
+            const double r = c->rcut3 > 0.0 ? c->rcut3 / kangd3::AU_TO_ANG : std::min(21.1670904 / kangd3::AU_TO_ANG, std::sqrt(g.cnthr));
+            g.rthr3 = r * r;
+        }
         g.compute(n, positions, types, lattice, origin, pbc);
 
         const double fconv = kangd3::AU_TO_EV / kangd3::AU_TO_ANG, econv = kangd3::AU_TO_EV;
@@ -159,6 +172,8 @@ int kangd3_compute(kangd3_calc *c, int n, const double *positions, const int *ty
 int kangd3_threads_per_atom(const kangd3_calc *c) { return c ? c->eng.tpa_used : 0; }
 
 int kangd3_tuning(const kangd3_calc *c) { return (c && c->eng.tuning()) ? 1 : 0; }
+
+double kangd3_timing_atm(const kangd3_calc *c) { return c ? c->eng.t_atm : 0.0; }
 
 long kangd3_timing(const kangd3_calc *c, double *t7) {
     if (!c) return 0;

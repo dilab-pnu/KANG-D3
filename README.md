@@ -116,6 +116,8 @@ Switch them off only for tests or benchmarks.
 | `prune` | `yes`, `no`, `auto`: skip cells out of range (same results) | `auto` |
 | `retune` | `yes`, `no`: measure again when the speed drifts | `yes` |
 | `math` | `fast`, `strict`: BJ term without sqrt (last digits of fp32) | `fast` |
+| `atm` | `yes`, `no`: add the three-body (Axilrod-Teller-Muto) term, s9 = 1 | `no` |
+| `rcut3` | ATM cutoff in Angstrom, at most `cn_cutoff` | `min(21.1670904, cn_cutoff)` = 20.0 |
 
 ### Automatic tuning
 
@@ -218,7 +220,7 @@ contrib/compare/ comparison with other D3 implementations from Python
 ## Limitations
 
 - One MPI rank and one GPU (no domain decomposition).
-- Two-body term only (no three-body ATM term).
+- Three-body (ATM) term is optional (`atm yes`); no higher-order terms.
 - `units metal` only.
 - Atoms are assumed to lie inside the box in non-periodic directions (true for LAMMPS `f`, `s`, `m`).
 

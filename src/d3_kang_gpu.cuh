@@ -83,7 +83,8 @@ template <typename R>
 struct DevState {
     HostArrays<R> host;
     DevBuf<Pos4<R>> pos;
-    DevBuf<R> offd_cn, offd_vdw, rcov, pairpar, cn, p, dp, G, dc6i;
+    DevBuf<R> offd_cn, offd_vdw, rcov, pairpar, cn, p, dp, G, dc6i, r0ab;
+    DevBuf<AtmNb<R>> atm_list;    // pass 3b: neighbor lists of the resident blocks
     std::vector<R> h_cn, h_p, h_dp, h_G, h_dc6i;      // host path work arrays
     bool types_uploaded = false;
     long dev_offsets_gen = -1;    // generation of the offsets on the device (offd_cn, offd_vdw)
@@ -91,7 +92,7 @@ struct DevState {
     void release() {
         dev_offsets_gen = -1;
         pos.release(); offd_cn.release(); offd_vdw.release(); rcov.release(); pairpar.release();
-        cn.release(); p.release(); dp.release(); G.release(); dc6i.release();
+        cn.release(); p.release(); dp.release(); G.release(); dc6i.release(); r0ab.release(); atm_list.release();
     }
 };
 
@@ -243,6 +244,66 @@ __global__ void __launch_bounds__(B) kangd3_kernel_cnforce_warp(kangd3::View<R> 
     if (lane == 0 && i < v.n) kangd3::cnforce_write(v, i, acc);
 }
 
+/* ---- pass 3b: three-body (ATM) term ----
+   One thread block per resident atom (grid-stride over atoms). The block first builds the list of
+   neighbors of atom i inside the ATM cutoff (the order is fixed by the thread and offset indices, so the
+   result does not depend on scheduling), then the threads take the first neighbor a of each triple and
+   loop over the second neighbor b > a, which is read from a tile in shared memory. The block
+   total is formed with the fixed reduction tree of the other kernels (no atomics, deterministic). */
+constexpr int KANGD3_ATM_B = 128;      // threads per block
+constexpr int KANGD3_ATM_T = 128;      // neighbors per shared-memory tile
+
+template <typename R>
+__global__ void kangd3_kernel_atm_count(kangd3::View<R> v, int *maxcnt) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < v.n) atomicMax(maxcnt, kangd3::atm_gather<R, false>(v, i, 0, 1, nullptr, 0));
+}
+
+template <typename R>
+__global__ void __launch_bounds__(KANGD3_ATM_B) kangd3_kernel_atm(kangd3::View<R> v, kangd3::AtmNb<R> *scratch, int cap) {
+    __shared__ kangd3::AtmNb<R> tile[KANGD3_ATM_T];
+    __shared__ double sh[kangd3::ATM_NACC * KANGD3_ATM_B];
+    __shared__ int pre[KANGD3_ATM_B];
+    __shared__ int total;
+    const int tid = threadIdx.x;
+    kangd3::AtmNb<R> *list = scratch + static_cast<size_t>(blockIdx.x) * cap;
+    for (int i = blockIdx.x; i < v.n; i += gridDim.x) {
+        pre[tid] = kangd3::atm_gather<R, false>(v, i, tid, KANGD3_ATM_B, nullptr, 0);
+        __syncthreads();
+        if (tid == 0) {
+            int s = 0;
+            for (int k = 0; k < KANGD3_ATM_B; k++) { const int c = pre[k]; pre[k] = s; s += c; }
+            total = s;
+        }
+        __syncthreads();
+        kangd3::atm_gather<R, true>(v, i, tid, KANGD3_ATM_B, list, pre[tid]);
+        __syncthreads();
+        const int n = total;
+        const int ti = v.pos[i].t;
+        double acc[kangd3::ATM_NACC];
+        for (int c = 0; c < kangd3::ATM_NACC; c++) acc[c] = 0.0;
+        for (int b0 = 0; b0 < n; b0 += KANGD3_ATM_T) {
+            const int nt = min(KANGD3_ATM_T, n - b0);
+            if (tid < nt) tile[tid] = list[b0 + tid];
+            __syncthreads();
+            for (int a = tid; a < b0 + nt; a += KANGD3_ATM_B) {
+                const kangd3::AtmNb<R> A = list[a];
+                R pa[kangd3::MAXC];
+                for (int k = 0; k < kangd3::MAXC; k++) pa[k] = v.p[A.j * kangd3::MAXC + k];
+                for (int bb = max(a + 1 - b0, 0); bb < nt; bb++) kangd3::atm_triple<R>(v, ti, A, tile[bb], pa, acc);
+            }
+            __syncthreads();
+        }
+        kangd3_group_reduce<KANGD3_ATM_B, kangd3::ATM_NACC>(sh, acc, KANGD3_ATM_B);
+        if (tid == 0) {
+            double tot[kangd3::ATM_NACC];
+            for (int c = 0; c < kangd3::ATM_NACC; c++) tot[c] = sh[c * KANGD3_ATM_B];
+            kangd3::atm_write(v, i, tot);
+        }
+        __syncthreads();
+    }
+}
+
 namespace kangd3 {
 
 class Engine {
@@ -269,6 +330,9 @@ class Engine {
     int retune = 1;
     long nretune = 0;
     int fast_math = 1;            // 1: BJ pair term without sqrt (results change in the last digits)
+    int atm = 0;                  // 1: add the three-body (ATM) term
+    double rthr3 = 0.0;           // ATM squared cutoff, Bohr^2 (must not exceed cnthr)
+    int atm_cap_last = 0;         // largest neighbor list of the last ATM pass
     long dev_offk_gen = -1;
     bool timing = false;
     bool use_gpu = true;          // false: run the same functions on the host (tests)
@@ -292,6 +356,8 @@ class Engine {
     // calls made while kernel auto is still timing its candidates are not added to t/ncalls
     // (they would mix in the slower candidates); they are counted in ntune_calls/t_tune.
     double t[7] = {0, 0, 0, 0, 0, 0, 0};
+    double t_atm = 0.0;           // ATM pass (not part of t[5], "CN force")
+    double t_atm_call = 0.0;      // ATM time of the call in progress
     long ncalls = 0;
     long ntune_calls = 0;
     long dev_mem_used_mib = -1;   // device memory in use (all processes) after the first GPU call
@@ -405,7 +471,7 @@ class Engine {
 
     void release() {
         dev_offk_gen = -1;
-        cxyz.release(); cell_start.release(); offk_cn.release(); offk_vdw.release(); mxc.release();
+        cxyz.release(); cell_start.release(); offk_cn.release(); offk_vdw.release(); mxc.release(); atm_maxcnt.release();
         c6ref.release(); cnref.release(); f.release(); ev.release();
         sf.release(); sd.release();
         if (ev0) cudaEventDestroy(ev0);
@@ -564,7 +630,7 @@ class Engine {
     CellGrid grid;
     bool types_ready = false;
 
-    DevBuf<int> cxyz, cell_start, offk_cn, offk_vdw, mxc;
+    DevBuf<int> cxyz, cell_start, offk_cn, offk_vdw, mxc, atm_maxcnt;
     DevBuf<double> c6ref, cnref, f, ev;
     DevState<float> sf;
     DevState<double> sd;
@@ -612,6 +678,10 @@ class Engine {
         v.rthr = static_cast<R>(rthr);
         v.cnthr = static_cast<R>(cnthr);
         v.s6 = static_cast<R>(dmp.s6);
+        v.atm = atm;
+        v.rthr3 = static_cast<R>(rthr3);
+        v.s9 = static_cast<R>(1.0);
+        if (atm && !(rthr3 > 0.0 && rthr3 <= cnthr)) on_error("ATM cutoff must be positive and not larger than the CN cutoff");
         v.noff_cn = static_cast<int>(grid.offk_cn.size() / 3);
         v.noff_vdw = static_cast<int>(grid.offk_vdw.size() / 3);
 
@@ -631,7 +701,7 @@ class Engine {
             v.cell_start = grid.cell_start.data();
             v.offk_cn = grid.offk_cn.data(); v.offd_cn = st.host.offd_cn.data();
             v.offk_vdw = grid.offk_vdw.data(); v.offd_vdw = st.host.offd_vdw.data();
-            v.rcov = st.host.rcov.data(); v.pairpar = st.host.pairpar.data();
+            v.rcov = st.host.rcov.data(); v.pairpar = st.host.pairpar.data(); v.r0ab = st.host.r0ab.data();
             v.c6ref = tp.c6ref.data(); v.cnref = tp.cnref.data(); v.mxc = tp.mxc.data();
             v.cn = st.h_cn.data(); v.p = st.h_p.data(); v.dp = st.h_dp.data(); v.G = st.h_G.data();
             v.dc6i = st.h_dc6i.data(); v.f = f_host.data(); v.ev = need_ev ? ev_host.data() : nullptr;
@@ -657,6 +727,12 @@ class Engine {
                 }
             }
             auto t5 = clock::now();
+            t_atm_call = 0.0;
+            if (atm) {
+                #pragma omp parallel for schedule(dynamic, 1)
+                for (int i = 0; i < n; i++) atom_atm(v, i);
+                t_atm_call = std::chrono::duration<double>(clock::now() - t5).count();
+            }
             #pragma omp parallel for schedule(dynamic, 8)
             for (int i = 0; i < n; i++) atom_cnforce(v, i);
             auto t6 = clock::now();
@@ -668,6 +744,7 @@ class Engine {
         if (!st.types_uploaded) {
             st.rcov.upload(st.host.rcov, e);
             st.pairpar.upload(st.host.pairpar, e);
+            st.r0ab.upload(st.host.r0ab, e);
             mxc.upload(tp.mxc, e);
             c6ref.upload(tp.c6ref, e);
             cnref.upload(tp.cnref, e);
@@ -696,7 +773,7 @@ class Engine {
 
         v.pos = st.pos.p; v.cxyz = cxyz.p; v.cell_start = cell_start.p;
         v.offk_cn = offk_cn.p; v.offd_cn = st.offd_cn.p; v.offk_vdw = offk_vdw.p; v.offd_vdw = st.offd_vdw.p;
-        v.rcov = st.rcov.p; v.pairpar = st.pairpar.p;
+        v.rcov = st.rcov.p; v.pairpar = st.pairpar.p; v.r0ab = st.r0ab.p;
         v.c6ref = c6ref.p; v.cnref = cnref.p; v.mxc = mxc.p;
         v.cn = st.cn.p; v.p = st.p.p; v.dp = st.dp.p; v.G = st.G.p; v.dc6i = st.dc6i.p;
         v.f = f.p; v.ev = need_ev ? ev.p : nullptr;
@@ -750,6 +827,31 @@ class Engine {
         if (timing) cuda_check(cudaDeviceSynchronize(), "kangd3_kernel_vdw", e);
         auto t5 = clock::now();
 
+        t_atm_call = 0.0;
+        if (atm) {
+            // largest neighbor list inside the ATM cutoff sets the size of the per-block lists
+            atm_maxcnt.reserve(1, e);
+            cuda_check(cudaMemset(atm_maxcnt.p, 0, sizeof(int)), "cudaMemset", e);
+            kangd3_kernel_atm_count<R><<<blocks, threads>>>(v, atm_maxcnt.p);
+            cuda_check(cudaGetLastError(), "launch of kangd3_kernel_atm_count", e);
+            int cap = 0;
+            atm_maxcnt.download(&cap, 1, e);
+            cap = std::max(cap, 1);
+            atm_cap_last = cap;
+            int dev = 0, nsm = 0;
+            cudaGetDevice(&dev);
+            cudaDeviceGetAttribute(&nsm, cudaDevAttrMultiProcessorCount, dev);
+            size_t nblk = std::min<size_t>(nn, 8 * static_cast<size_t>(std::max(nsm, 1)));
+            const size_t per = static_cast<size_t>(cap) * sizeof(AtmNb<R>);
+            while (nblk > 1 && nblk * per > (static_cast<size_t>(2) << 30)) nblk /= 2;     // at most 2 GiB of lists
+            st.atm_list.reserve(nblk * static_cast<size_t>(cap), e);
+            kangd3_kernel_atm<R><<<static_cast<int>(nblk), KANGD3_ATM_B>>>(v, st.atm_list.p, cap);
+            cuda_check(cudaGetLastError(), "launch of kangd3_kernel_atm", e);
+            if (timing) {
+                cuda_check(cudaDeviceSynchronize(), "kangd3_kernel_atm", e);
+                t_atm_call = std::chrono::duration<double>(clock::now() - t5).count();
+            }
+        }
         if (big) kangd3_kernel_cnforce_group<R, KANGD3_BLOCK_BIG><<<gblocks, KANGD3_BLOCK_BIG>>>(v, tpa_used);
         else if (tpa_used > 32) kangd3_kernel_cnforce_group<R, KANGD3_BLOCK><<<gblocks, KANGD3_BLOCK>>>(v, tpa_used); \
     else if (tpa_used > 1) kangd3_kernel_cnforce_warp<R, KANGD3_BLOCK><<<gblocks, KANGD3_BLOCK>>>(v, tpa_used);
@@ -785,6 +887,8 @@ class Engine {
         }
         const TP tp_[8] = {t0, t1, t2, t3, t4, t5, t6, t7};
         for (int k = 0; k < 7; k++) t[k] += std::chrono::duration<double>(tp_[k + 1] - tp_[k]).count();
+        t[5] -= t_atm_call;           // ATM is reported separately
+        t_atm += t_atm_call;
         ncalls++;
         noff_cn_last = v.noff_cn;
         noff_vdw_last = v.noff_vdw;

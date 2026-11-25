@@ -55,6 +55,8 @@ class PairD3Kang : public Pair {
     int prune;            // per-atom pruning of neighbor cells: 0 no, 1 yes, 2 auto
     int retune;           // kernel auto measures again when the time per call drifts
     int fast_math;        // 1 = BJ pair term without sqrt
+    int atm;              // 1 = add the three-body (ATM) term
+    double rthr3;         // squared ATM cutoff in internal units (0 = not set)
     int timing;           // 1 = print time spent in each pass at the end of the run
 
     std::vector<int> type0;   // 0-based atom types passed to the engine

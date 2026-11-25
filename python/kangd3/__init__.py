@@ -56,6 +56,9 @@ def load_library(path=None):
     lib.kangd3_set_options.argtypes = [P, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_double, ctypes.c_int]
     lib.kangd3_set_tuning.argtypes = [P, ctypes.c_int, ctypes.c_int]
     lib.kangd3_set_timing.argtypes = [P, ctypes.c_int]
+    if hasattr(lib, "kangd3_set_atm"):
+        lib.kangd3_set_atm.argtypes = [P, ctypes.c_int, ctypes.c_double]
+        lib.kangd3_set_atm.restype = ctypes.c_int
     lib.kangd3_set_elements.argtypes = [P, ctypes.c_int, ip]
     lib.kangd3_compute.argtypes = [P, ctypes.c_int, dp, ip, dp, dp, ip,
                                    ctypes.POINTER(ctypes.c_double), dp, dp, dp]
@@ -67,6 +70,9 @@ def load_library(path=None):
         lib.kangd3_tuning.restype = ctypes.c_int
     lib.kangd3_timing.argtypes = [P, dp]
     lib.kangd3_timing.restype = ctypes.c_long
+    if hasattr(lib, "kangd3_timing_atm"):
+        lib.kangd3_timing_atm.argtypes = [P]
+        lib.kangd3_timing_atm.restype = ctypes.c_double
     for f in ("kangd3_set_method", "kangd3_set_cutoffs", "kangd3_set_options", "kangd3_set_tuning", "kangd3_set_timing",
               "kangd3_set_elements", "kangd3_compute"):
         getattr(lib, f).restype = ctypes.c_int
@@ -84,12 +90,13 @@ class D3:
     threads_per_atom: 0 (from kernel) or 1, 2, ..., 512; device: "gpu" or "cpu" (same code on
     the host, slow, for checks); timing: accumulate per-stage times (see .timing());
     prune: skip neighbor cells out of range of each atom (same results); fast_math: BJ pair
-    term without sqrt (results change in the last digits). Both are on by default.
+    term without sqrt (results change in the last digits). Both are on by default;
+    atm: add the three-body (ATM) term, s9 = 1, with cutoff rcut3 (Angstrom, default 21.1670904, must not exceed cn_cutoff).
     """
 
     def __init__(self, damping="bj", functional="pbe", cutoff=50.2, cn_cutoff=20.0, precision="fp32",
                  kernel="auto", threads_per_atom=0, cell_width=0.0, device="gpu", timing=False, library=None,
-                 prune="auto", fast_math=True):
+                 prune="auto", fast_math=True, atm=False, rcut3=None):
         self._lib = load_library(library)
         self._h = self._lib.kangd3_new()
         if not self._h:
@@ -106,6 +113,8 @@ class D3:
                                                  int(threads_per_atom), float(cell_width), int(device == "gpu")))
         self._check(self._lib.kangd3_set_tuning(self._h, 2 if prune == "auto" else int(bool(prune)), int(bool(fast_math))))
         self._check(self._lib.kangd3_set_timing(self._h, int(bool(timing))))
+        if atm:
+            self._check(self._lib.kangd3_set_atm(self._h, 1, float(rcut3) if rcut3 else 0.0))
         self._elements = None
         self._type_of = None
 
@@ -201,7 +210,10 @@ class D3:
         t = np.zeros(7)
         nc = self._lib.kangd3_timing(self._h, t)
         names = ("cell_list", "upload", "cn", "weights", "two_body", "cn_force", "download")
-        return nc, dict(zip(names, t))
+        out = dict(zip(names, t))
+        if hasattr(self._lib, "kangd3_timing_atm"):
+            out["atm"] = self._lib.kangd3_timing_atm(self._h)
+        return nc, out
 
 
 try:

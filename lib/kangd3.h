@@ -28,7 +28,12 @@ int kangd3_set_options(kangd3_calc *c, int fp64, int kernel, int threads_per_ato
 /* speed-ups. prune: skip neighbor cells out of range of each atom (same results): 0 off, 1 on,
    2 auto (default: on, unless kernel auto finds it slower); fast_math: BJ pair term without sqrt (results change in the last digits) */
 int kangd3_set_tuning(kangd3_calc *c, int prune, int fast_math);
+/* three-body (Axilrod-Teller-Muto) term, s9 = 1: on 0/1; rcut3 in Angstrom (<= 0: min(21.1670904, cn_cutoff); 21.1670904 is the dftd3 value);
+   rcut3 must not exceed the CN cutoff (error at compute) */
+int kangd3_set_atm(kangd3_calc *c, int on, double rcut3);
 int kangd3_set_timing(kangd3_calc *c, int on);
+/* accumulated seconds of the ATM pass with timing on (not included in the "CN force" time of kangd3_timing) */
+double kangd3_timing_atm(const kangd3_calc *c);
 /* atomic number of each atom type 0..ntypes-1 */
 int kangd3_set_elements(kangd3_calc *c, int ntypes, const int *Z);
 
