@@ -54,12 +54,12 @@ pair_style 옵션: `d3/kang bj pbe cutoff 50.2021628 cn_cutoff 21.1670904 three_
 
 - GPU 파티션: `gpu`(4090, sm89), `a6000`(sm86), `bw300`/`bw600`(sm120). 스크립트는 파티션에서 ARCH를 자동 결정(`contrib/slurm/site.sh`).
 - **ATM이 들어 있는 LAMMPS 빌드(sm89만):**
-  - D3만: `~/lammps/build-d3only-atm-sm89/…/bin/lmp`
-  - Symmetrix 0.1.2 + ATM: `~/lammps/build-sym-0.1.2-atm-sm89/lammps-install/bin/lmp`  (**기준선**)
-  - Symmetrix 0.2.0 + ATM: `~/lammps/build-sym-0.2.0-sm89/lammps-install/bin/lmp` (2026-11-25 새로 빌드, 테스트 전. 이전 설치는 `lammps-install.bak`. 알려진 NVRTC 버그가 있어 JIT 오류가 나면 그 문제일 수 있다)
+  - D3만: `~/lammps/builds/d3only-atm-sm89/install/bin/lmp`
+  - Symmetrix 0.1.2 + ATM: `~/lammps/builds/sym-0.1.2-atm-sm89/lammps-install/bin/lmp`  (**기준선**)
+  - Symmetrix 0.2.0 + ATM: `~/lammps/builds/sym-0.2.0-sm89/lammps-install/bin/lmp` (RTX 4090 LAMMPS MACE+KANG ATM 검증 잡 9833 완료. ASE 내장 D3Correction은 별도 검증 대상)
   - sm86/sm120 빌드에는 ATM이 없다(필요하면 새로 빌드).
 - 스크립트의 빌드 선택: `LMP_BIN=<위 경로>` 환경변수로 덮어쓴다. 0.2.0은 `KANGD3_SYM_VER=0.2.0`도 가능.
-- Python 비교 환경: conda `d3cmp`(dftd3), `mace`. 라이브러리 `python/kangd3/libkangd3.so`. LASP-D3: `~/lammps/ext/LASP-D3/libd3.so`(fp32), double 빌드 `~/lammps/ext/LASP-D3_fp64/libd3.so`(`LASPD3_DOUBLE=1`).
+- Python 비교 환경: conda `d3cmp`(dftd3), `mace`. 라이브러리 `python/kangd3/libkangd3.so`. LASP-D3: `~/lammps/external/LASP-D3/libd3.so`(fp32), double 빌드 `~/lammps/external/LASP-D3_fp64/libd3.so`(`LASPD3_DOUBLE=1`).
 - 체크아웃: `~/1_KANG_D3/develop`(develop). 새 작업은 별도 worktree/브랜치. 서버 브랜치는 남겨 둔다.
 - 노드 주의: **n008은 빌드가 멈춘 적이 있다**(원인 미확인). 의심되면 `--exclude=n008`.
 - 서버에서 `sleep` 폴링 대신 `squeue`/`sacct` 확인, 끝날 때까지는 until 루프로 기다린다.
@@ -104,7 +104,7 @@ pair_style 옵션: `d3/kang bj pbe cutoff 50.2021628 cn_cutoff 21.1670904 three_
 
 ### B1 실측 (2026-11-25)
 
-RTX 4090, D3 전용 fp32 auto, 정적 slab, 2 steps. 바이너리 `~/lammps/build-d3only-atm-sm89/install/bin/lmp`. 분산/CN/ATM 컷오프는 각각 50.2021628/21.1670904/21.1670904 Å.
+RTX 4090, D3 전용 fp32 auto, 정적 slab, 2 steps. 바이너리 `~/lammps/builds/d3only-atm-sm89/install/bin/lmp`. 분산/CN/ATM 컷오프는 각각 50.2021628/21.1670904/21.1670904 Å.
 
 | 원자 수 | ATM 끔 PE (eV), 잡 9829 | ATM 켬 PE (eV), 잡 9830 |
 |---:|---:|---:|
@@ -132,3 +132,10 @@ RTX 4090, D3 전용 fp32 auto, 정적 slab, 2 steps. 바이너리 `~/lammps/buil
 - RTX 4090 한 장에서 같은 크기끼리 비교하고 2체와 ATM의 한계는 각각 찾는다. 입력 SHA256, 버전·빌드·GPU, 실패 코드, 마지막 성공·첫 실패와 실제 원자 수를 저장한다. 시간 제한과 OOM을 구분한다. 공통 조건별 가장 빠른 외부 구현과 가장 큰 규모까지 성공한 구현을 본문에 반영한다.
 - 순서: 구조와 소규모 정확도 확인 → 예비 측정 → 2체 재측정 → ATM 및 MACE → 최대 규모 → 외부 최종 비교. 대량 제출은 별도 확인 후 진행한다.
 - 첫 D3 시험은 bench_d3.sh에서 STRUCT=hea, DATA=<hea_fcc_n3_108.data 절대 경로>, SIZES=1, VARIANTS=3, STATIC=1, ATM=0 또는 1, WARMUP=60, NSTEPS=100, TIMING=no로 구성한다. D3-only sm89 ATM 바이너리를 LMP_BIN으로 지정한다. GPUMD NEP 모델 선정, 0.2.0 sm89 내장 D3 실행, 원고 slab 좌표 이력 검증은 예비 시험에서 확인한다.
+
+### 서버 이전 후 재개 (2026-11-26)
+
+- 서버 기준 develop은 860f1e3. LAMMPS 설치는 ~/lammps/builds/, LASP-D3·GPUMD는 ~/lammps/external/, Symmetrix 0.2.0 소스·venv는 ~/lammps/src/ 아래에 있다. MarcD3 빌드는 marcd3-double-sm89 및 marcd3-single-sm89이다.
+- RTX 4090 잡 9833에서 Symmetrix 0.2.0 LAMMPS + KANG ATM 검증 완료. 같은 버전의 ASE 내장 D3Correction은 별도 시험한다.
+- GPUMD v5.9.1 네이티브 실행 파일은 ~/lammps/external/build-sym-gpumd-5.9.1-sm89/source/src/gpumd이다. 잡 9834의 layout-9834-off/on에서 NEP89, HEA 108원자, 분산/CN 12/6 Å 결과가 이전 전 잡 9832의 thermo.out과 각각 바이트 단위로 일치했다.
+- GPUMD 소형 셀 경로의 원자당 이웃 상한은 10,000이다. 50.2021628 Å에서 본 HEA의 이웃은 45,442개이므로 해당 경로의 50 Å 측정은 제외한다. SI에서 GPUMD를 비교할 때는 양쪽 12/6 Å의 별도 표를 사용하고 표준 컷오프 속도비에 합산하지 않는다.
