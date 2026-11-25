@@ -36,7 +36,8 @@ sys.path.insert(0, str(REPO / "python"))
 AU = 0.52917726                 # A per Bohr
 HA = 27.21138505                # eV per Hartree
 BAR = 1.602176634e6             # bar per eV/A^3
-RC, RCN, RATM = 50.2021628, 21.1670904, 21.1670904
+RC, RCN = 50.2021628, 21.1670904
+RATM = float(os.environ.get("D3CMP_RATM", "21.1670904"))     # ATM cutoff (A); env only for convergence tests
 PBE_BJ = dict(s6=1.0, s8=0.7875, a1=0.4289, a2=4.4407)
 MASS_Z = {1.008: 1, 12.011: 6, 15.999: 8, 26.9815385: 13, 51.9961: 24, 54.938: 25, 55.845: 26,
           58.9332: 27, 58.6934: 28}
@@ -96,37 +97,49 @@ def make_kangd3(precision):
     return run
 
 
-def run_lasp_d3(z, pos, cell, atm):
+def lasp_session(z, atm):
+    """LASP-D3 handle for one composition: returns call(pos, cell) -> (E, F, sigma) and close()."""
     import ctypes as C
     lib = C.CDLL(os.environ.get("LASPD3_LIB", "libd3.so"))
-    f32p = np.ctypeslib.ndpointer(np.float32, flags="C_CONTIGUOUS")
+    dbl = os.environ.get("LASPD3_DOUBLE") == "1"            # LASP-D3 rebuilt with real_t = double (diagnosis)
+    rt, ct = (np.float64, C.c_double) if dbl else (np.float32, C.c_float)
+    f32p = np.ctypeslib.ndpointer(rt, flags="C_CONTIGUOUS")
     u16p = np.ctypeslib.ndpointer(np.uint16, flags="C_CONTIGUOUS")
     n = len(z)
     elems = np.ascontiguousarray(np.unique(z), dtype=np.uint16)
     lib.set_atoms.argtypes = [C.c_void_p, f32p, u16p, C.c_uint64]
     lib.set_cell.argtypes = [C.c_void_p, f32p]
     lib.compute_dispersion_energy_from_handle_status.restype = C.c_uint16
-    lib.compute_dispersion_energy_from_handle_status.argtypes = [C.c_void_p, C.POINTER(C.c_float), f32p, f32p]
+    lib.compute_dispersion_energy_from_handle_status.argtypes = [C.c_void_p, C.POINTER(ct), f32p, f32p]
     lib.free_d3_handle.argtypes = [C.c_void_p]
     lib.init_d3_handle.restype = lib.init_d3_handle_with_atm.restype = C.c_void_p
     if atm:   # (elements, n_el, max_atoms, cutoff, cn_cutoff, atm_cutoff, BJ_DAMPING = 1, PBE = 0), Bohr
-        lib.init_d3_handle_with_atm.argtypes = [u16p, C.c_uint64, C.c_uint64, C.c_float, C.c_float, C.c_float,
-                                                C.c_int, C.c_int]
+        lib.init_d3_handle_with_atm.argtypes = [u16p, C.c_uint64, C.c_uint64, ct, ct, ct, C.c_int, C.c_int]
         h = lib.init_d3_handle_with_atm(elems, len(elems), n, RC / AU, RCN / AU, RATM / AU, 1, 0)
     else:
-        lib.init_d3_handle.argtypes = [u16p, C.c_uint64, C.c_uint64, C.c_float, C.c_float, C.c_int, C.c_int]
+        lib.init_d3_handle.argtypes = [u16p, C.c_uint64, C.c_uint64, ct, ct, C.c_int, C.c_int]
         h = lib.init_d3_handle(elems, len(elems), n, RC / AU, RCN / AU, 1, 0)
     zz = np.ascontiguousarray(z, dtype=np.uint16)
-    f = np.zeros((n, 3), np.float32)
-    s = np.zeros(9, np.float32)
-    lib.set_atoms(h, np.ascontiguousarray(pos, dtype=np.float32), zz, n)
-    lib.set_cell(h, np.ascontiguousarray(cell, dtype=np.float32))
-    e = C.c_float()
-    st = lib.compute_dispersion_energy_from_handle_status(h, C.byref(e), f, s)
-    lib.free_d3_handle(h)
-    if st & 1:
-        raise RuntimeError("LASP-D3: neighbour list overflow")
-    return float(e.value), f.astype(np.float64), s.reshape(3, 3).astype(np.float64)
+    f = np.zeros((n, 3), rt)
+    s = np.zeros(9, rt)
+
+    def call(pos, cell):
+        lib.set_atoms(h, np.ascontiguousarray(pos, dtype=rt), zz, n)
+        lib.set_cell(h, np.ascontiguousarray(cell, dtype=rt))
+        e = ct()
+        st = lib.compute_dispersion_energy_from_handle_status(h, C.byref(e), f, s)
+        if st & 1:
+            raise RuntimeError("LASP-D3: neighbour list overflow")
+        return float(e.value), f.astype(np.float64), s.reshape(3, 3).astype(np.float64)
+    return call, lambda: lib.free_d3_handle(h)
+
+
+def run_lasp_d3(z, pos, cell, atm):
+    call, close = lasp_session(z, atm)
+    try:
+        return call(pos, cell)
+    finally:
+        close()
 
 
 IMPLS = {"kangd3_fp64": make_kangd3("fp64"), "kangd3": make_kangd3("fp32"), "lasp_d3": run_lasp_d3}
