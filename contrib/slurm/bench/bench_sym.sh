@@ -62,5 +62,5 @@ for n in $sizes; do
 done
 python3 "$repo/tools/report_bench.py" "$run_dir" | tee summary.txt
 mkdir -p "$repo/results"
-cp summary.txt "$repo/results/bench_sym_${ARCH}_${SLURM_JOB_ID:-manual}.txt"
-echo "summary copied to results/bench_sym_${ARCH}_${SLURM_JOB_ID:-manual}.txt"
+cp summary.txt "$repo/results/bench_sym_${struct}_${ARCH}_${SLURM_JOB_ID:-manual}.txt"
+echo "summary copied to results/bench_sym_${struct}_${ARCH}_${SLURM_JOB_ID:-manual}.txt"
