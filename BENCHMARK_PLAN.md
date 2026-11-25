@@ -121,7 +121,7 @@ RTX 4090, D3 전용 fp32 auto, 정적 slab, 2 steps. 바이너리 `~/lammps/buil
 |---|---|
 | LAMMPS 2체 | RTX 4090에서 KANG auto, SevenNet, MarcD3 Kokkos half list. CPU dispersion/d3는 6 MPI rank 참고값. mix32와 fp64를 표시하고 ms/step과 idle 차감 peak MiB를 기록한다. |
 | Python 단일점 | KANG, LASP, torch-dftd, NVIDIA ALCHEMI 직접합. 정확도 기준은 CPU fp64 simple-dftd3. E/F/응력 출력을 맞춰 동기화된 ms/호출을 보고하고 기존 E/F 표와 출력 차이를 명시한다. FourierD3는 정확도 대비 속도 별도 비교. |
-| MACE | 0.1.2 LAMMPS 비교를 유지한다. 0.2.0 ASE에서 같은 MACE-MPA-0 medium 단독, 내장 D3Correction, KANG 2체, KANG 2체+ATM을 비교한다. 좌표 갱신·skin·그래프 재구축 횟수와 KANG 측까지 포함한 전체 스텝 시간을 기록한다. 내장 실공간 D3는 2체까지 지원한다. |
+| MACE | 0.1.2 LAMMPS 비교를 유지한다. 주 MACE 및 KANG 비교는 0.1.2에서 수행한다. 내장 D3Correction만 0.2.0 ASE에서 측정하며, 보정 추가 비용을 위해 같은 0.2.0 ASE의 MACE 단독 대조군도 측정한다. 좌표 갱신·skin·그래프 재구축 횟수와 KANG 측까지 포함한 전체 스텝 시간을 기록한다. 내장 실공간 D3는 2체까지 지원한다. |
 | ATM | KANG과 LASP의 끔/켬을 같은 장치·출력·명목 정밀도끼리 측정하고 혼합 누산 및 LASP double 재빌드를 명시한다. E/F/응력의 2체, 전체, 차분을 simple-dftd3와 대조한다. torch-dftd OOM은 관측 조건을 병기한다. |
 | GPUMD (SI) | HEA 108원자와 32,000원자를 첫 시험점으로 한다. 5개 원소를 지원하는 동일 NEP에서 고정 좌표 D3 on/off 차분과 MACE+KANG의 대응 차분을 ms/step으로 비교한다. 같은 좌표 단일점에서 차분 E/F/virial을 먼저 검증한다. 엔진 전체 시간비와 백분율은 엔진 간 순위에 사용하지 않는다. |
 
@@ -139,3 +139,16 @@ RTX 4090, D3 전용 fp32 auto, 정적 slab, 2 steps. 바이너리 `~/lammps/buil
 - RTX 4090 잡 9833에서 Symmetrix 0.2.0 LAMMPS + KANG ATM 검증 완료. 같은 버전의 ASE 내장 D3Correction은 별도 시험한다.
 - GPUMD v5.9.1 네이티브 실행 파일은 ~/lammps/external/build-sym-gpumd-5.9.1-sm89/source/src/gpumd이다. 잡 9834의 layout-9834-off/on에서 NEP89, HEA 108원자, 분산/CN 12/6 Å 결과가 이전 전 잡 9832의 thermo.out과 각각 바이트 단위로 일치했다.
 - GPUMD 소형 셀 경로의 원자당 이웃 상한은 10,000이다. 50.2021628 Å에서 본 HEA의 이웃은 45,442개이므로 해당 경로의 50 Å 측정은 제외한다. SI에서 GPUMD를 비교할 때는 양쪽 12/6 Å의 별도 표를 사용하고 표준 컷오프 속도비에 합산하지 않는다.
+
+
+### Symmetrix 버전 결정 (RTX 4090, 잡 9836)
+
+주 MD 비교는 0.1.2, 내장 D3와 그 자체 대조군은 0.2.0으로 고정한다. slab_pe 440원자, MACE-MPA-0 medium float32, NVE 1 fs, 초기 300 K와 같은 seed, 60 step 뒤 연속 100-step 세 구간 중앙값이다.
+
+| 모드 | 0.1.2 / 0.2.0 ms/step | 360 step 총에너지 변화 0.1.2 / 0.2.0 (eV) |
+|---|---|---|
+| MACE 단독 | 2.053 / 3.945 | +0.139584 / +0.139581 |
+| + KANG 2체 | 2.879 / 4.780 | +0.139505 / +0.139500 |
+| + KANG 2체 및 ATM | 48.897 / 50.834 | +0.139591 / +0.139588 |
+
+로그 및 실행 스크립트: ~/1_KANG_D3/feature_atm/atm_sym_runs/version-9836. 짧은 slab 시험에서 에너지 차이는 유사하지만 MACE 단독 및 2체가 느려 기존 기준선을 유지한다. 서로 다른 버전 전체 시간비를 D3 구현 속도비로 해석하지 않는다.
