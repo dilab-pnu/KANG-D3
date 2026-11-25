@@ -378,6 +378,9 @@ struct View {
     R rthr, cnthr;                 // squared cutoffs (Bohr^2)
     R s6;
     R bz6, bz8;                    // zerom: beta / rs6, beta / rs8 (damping argument r/(rs R0) + beta R0 = r/q + bz q); 0 otherwise
+    int atm = 0;                   // 1: add the three-body (ATM) term (needs rthr3 <= cnthr)
+    R rthr3 = 0, s9 = 1;           // ATM: squared cutoff (Bohr^2), prefactor
+    const R *r0ab = nullptr;       // [nt*nt]   ATM damping radii (Bohr)
 
     const Pos4<R> *pos;            // [n]       position in its cell and type, cell-sorted
     const int *cxyz;               // [3n]
@@ -433,6 +436,8 @@ KANGD3_FN float d3_exp(float x) { return expf(x); }
 KANGD3_FN double d3_exp(double x) { return exp(x); }
 KANGD3_FN float d3_sqrt(float x) { return sqrtf(x); }
 KANGD3_FN double d3_sqrt(double x) { return sqrt(x); }
+KANGD3_FN float d3_cbrt(float x) { return cbrtf(x); }
+KANGD3_FN double d3_cbrt(double x) { return cbrt(x); }
 
 /* Map (cell of atom) + (offset k) to the index of the neighbor cell.
    Periodic directions wrap; the displacement already carries the unwrapped
@@ -733,6 +738,154 @@ KANGD3_FN void atom_vdw(const View<R> &v, int i) {
     vdw_write(v, i, acc);
 }
 
+/* ---- pass 3b: three-body (ATM) term, optional ----
+   E = s9 * sum_{i<j<k} C9 f(rbar) (1 + 3 cos_i cos_j cos_k) / (r_ij r_ik r_jk)^3
+   C9 = ATM_SIGN * sqrt(C6_ij C6_ik C6_jk) (ATM_SIGN = +1: the energy has the sign of the Axilrod-Teller term),   f = 1 / (1 + 6 (sr9 R0av / rbar)^16)
+   rbar = (r_ij r_ik r_jk)^(1/3),  R0av = (r0_ij r0_ik r0_jk)^(1/3),  sr9 = 4/3 (D3 original).
+   With a = r_ij^2, b = r_ik^2, c = r_jk^2:  P = abc,  X = a+b-c, Y = a-b+c, Z = -a+b+c,
+   1 + 3 cos cos cos = 1 + 0.375 XYZ / P.  Every triple is visited from each of its three atoms;
+   atom i writes only its own force, dE/dCN_i, and one third of the energy and virial. */
+constexpr double ATM_SR9 = 4.0 / 3.0;
+constexpr double ATM_SIGN = 1.0;           // E > 0 for an equilateral triple (repulsive); sign fixed against simple-dftd3
+
+/* Energy E of one triple and its derivatives with respect to a, b, c (Ea, Eb, Ec).
+   r0prod = r0_ij r0_ik r0_jk. */
+template <typename R>
+KANGD3_FN void atm_triple_term(R a, R b, R c, R r0prod, R c9, R &E, R &Ea, R &Eb, R &Ec) {
+    const R one = static_cast<R>(1.0);
+    const R P = a * b * c, iP = one / P;
+    const R X = a + b - c, Y = a - b + c, Z = -a + b + c;
+    const R N = X * Y * Z;
+    const R G = one + static_cast<R>(0.375) * N * iP;
+    const R pm32 = iP / d3_sqrt(P);                         // P^-3/2
+    const R sr = static_cast<R>(ATM_SR9) * d3_cbrt(r0prod);
+    const R q = sr * sr / d3_cbrt(P);
+    const R q2 = q * q, q4 = q2 * q2;
+    const R u = static_cast<R>(6.0) * q4 * q4;              // 6 (sr9 R0av / rbar)^16
+    const R f = one / (one + u);
+    E = c9 * f * G * pm32;
+    const R YZ = Y * Z, XZ = X * Z, XY = X * Y;
+    const R dNa = YZ + XZ - XY, dNb = YZ - XZ + XY, dNc = -YZ + XZ + XY;
+    const R k = static_cast<R>(0.375) * iP, g15 = static_cast<R>(1.5) * G;
+    const R f2u = f * f * u * static_cast<R>(8.0 / 3.0);
+    const R ia = one / a, ib = one / b, ic = one / c;
+    const R dFa = pm32 * (k * (dNa - N * ia) - g15 * ia);
+    const R dFb = pm32 * (k * (dNb - N * ib) - g15 * ib);
+    const R dFc = pm32 * (k * (dNc - N * ic) - g15 * ic);
+    const R F = G * pm32;
+    Ea = c9 * (f2u * ia * F + f * dFa);
+    Eb = c9 * (f2u * ib * F + f * dFb);
+    Ec = c9 * (f2u * ic * F + f * dFc);
+}
+
+/* Neighbor of atom i inside the ATM cutoff: displacement, type, index, C6_ij and dC6_ij/dCN_i. */
+template <typename R>
+struct AtmNb {
+    R x, y, z;
+    int t, j;
+    R c6, dc6;
+};
+
+/* accumulator of pass 3b (same layout as pass 3): energy/3, dc6i = -dE/dCN_i, force (3), virial (6) */
+constexpr int ATM_NACC = 11;
+
+/* Neighbors of atom i with r_ij^2 <= rthr3, over the cell offsets o0, o0 + ostride, ...
+   FILL = false only counts them; FILL = true writes them to out[base], out[base + 1], ... in
+   (offset, cell order) and returns the count. */
+template <typename R, bool FILL>
+KANGD3_FN int atm_gather(const View<R> &v, int i, int o0, int ostride, AtmNb<R> *out, int base) {
+    const Pos4<R> posi = v.pos[i];
+    const int ti = posi.t, mi = v.mxc[ti];
+    const R xi = posi.x, yi = posi.y, zi = posi.z;
+    R pi[MAXC], dpi[MAXC];
+    if (FILL)
+        for (int a = 0; a < MAXC; a++) { pi[a] = v.p[i * MAXC + a]; dpi[a] = v.dp[i * MAXC + a]; }
+    int cnt = 0;
+    for (int o = o0; o < v.noff_cn; o += ostride) {
+        const R sx = v.offd_cn[3 * o] - xi, sy = v.offd_cn[3 * o + 1] - yi, sz = v.offd_cn[3 * o + 2] - zi;
+        if (v.prune_cn && cell_out_of_range(v, sx, sy, sz, v.rthr3)) continue;
+        const int *k = v.offk_cn + 3 * o;
+        int cell;
+        if (!neighbor_cell(v, v.cxyz + 3 * i, k, cell)) continue;
+        const bool same_image = (k[0] == 0 && k[1] == 0 && k[2] == 0);
+        const int jend = v.cell_start[cell + 1];
+        for (int j = v.cell_start[cell]; j < jend; j++) {
+            if (same_image && j == i) continue;
+            const Pos4<R> pj = v.pos[j];
+            const R dx = pj.x + sx, dy = pj.y + sy, dz = pj.z + sz;
+            if (dx * dx + dy * dy + dz * dz > v.rthr3) continue;
+            if (FILL) {
+                const R *g = v.G + (static_cast<long long>(j) * v.nt + ti) * MAXC;
+                R c6 = 0, dc6 = 0;
+                for (int a = 0; a < mi; a++) { c6 += pi[a] * g[a]; dc6 += dpi[a] * g[a]; }
+                AtmNb<R> &nb = out[base + cnt];
+                nb.x = dx; nb.y = dy; nb.z = dz; nb.t = pj.t; nb.j = j; nb.c6 = c6; nb.dc6 = dc6;
+            }
+            cnt++;
+        }
+    }
+    return cnt;
+}
+
+/* One triple (i, A, B) seen from atom i; pa = the p weights of atom A.j. Adds to acc (ATM_NACC)
+   and returns false when A and B are farther apart than the cutoff. */
+template <typename R>
+KANGD3_FN bool atm_triple(const View<R> &v, int ti, const AtmNb<R> &A, const AtmNb<R> &B, const R *pa, double *acc) {
+    const R ex = B.x - A.x, ey = B.y - A.y, ez = B.z - A.z;
+    const R c2 = ex * ex + ey * ey + ez * ez;
+    if (c2 > v.rthr3) return false;
+    const R a2 = A.x * A.x + A.y * A.y + A.z * A.z;
+    const R b2 = B.x * B.x + B.y * B.y + B.z * B.z;
+    // C6 of the pair (j, k)
+    const R *gk = v.G + (static_cast<long long>(B.j) * v.nt + A.t) * MAXC;
+    const int mj = v.mxc[A.t];
+    R c6jk = 0;
+    for (int a = 0; a < mj; a++) c6jk += pa[a] * gk[a];
+    const R r0prod = v.r0ab[ti * v.nt + A.t] * v.r0ab[ti * v.nt + B.t] * v.r0ab[A.t * v.nt + B.t];
+    const R c9 = static_cast<R>(ATM_SIGN) * v.s9 * d3_sqrt(A.c6 * B.c6 * c6jk);
+    R E, Ea, Eb, Ec;
+    atm_triple_term<R>(a2, b2, c2, r0prod, c9, E, Ea, Eb, Ec);
+    const double third = 1.0 / 3.0;
+    acc[0] += E * third;
+    // dc6i = -dE/dCN_i;  dE/dCN_i = E/2 * (dC6_ij/C6_ij + dC6_ik/C6_ik)
+    if (A.c6 > 0 && B.c6 > 0) acc[1] -= 0.5 * E * (A.dc6 / A.c6 + B.dc6 / B.c6);
+    acc[2] += 2.0 * (Ea * A.x + Eb * B.x);
+    acc[3] += 2.0 * (Ea * A.y + Eb * B.y);
+    acc[4] += 2.0 * (Ea * A.z + Eb * B.z);
+    const R sa = static_cast<R>(-2.0 * third) * Ea, sb = static_cast<R>(-2.0 * third) * Eb, sc = static_cast<R>(-2.0 * third) * Ec;
+    acc[5] += sa * A.x * A.x + sb * B.x * B.x + sc * ex * ex;
+    acc[6] += sa * A.y * A.y + sb * B.y * B.y + sc * ey * ey;
+    acc[7] += sa * A.z * A.z + sb * B.z * B.z + sc * ez * ez;
+    acc[8] += sa * A.x * A.y + sb * B.x * B.y + sc * ex * ey;
+    acc[9] += sa * A.x * A.z + sb * B.x * B.z + sc * ex * ez;
+    acc[10] += sa * A.y * A.z + sb * B.y * B.z + sc * ey * ez;
+    return true;
+}
+
+/* adds the result of pass 3b to the outputs of pass 3 (atom i writes only its own entries) */
+template <typename R>
+KANGD3_FN void atm_write(const View<R> &v, int i, const double *acc) {
+    v.dc6i[i] += static_cast<R>(acc[1]);
+    v.f[3 * i] += acc[2]; v.f[3 * i + 1] += acc[3]; v.f[3 * i + 2] += acc[4];
+    if (!v.ev) return;
+    double *ev = v.ev + 7 * static_cast<long long>(i);
+    ev[0] += acc[0];
+    for (int c = 0; c < 6; c++) ev[1 + c] += acc[5 + c];
+}
+
+/* CPU version of pass 3b for atom i. Serial over triples. */
+template <typename R>
+inline void atom_atm(const View<R> &v, int i) {
+    std::vector<AtmNb<R>> nb(atm_gather<R, false>(v, i, 0, 1, nullptr, 0));
+    atm_gather<R, true>(v, i, 0, 1, nb.data(), 0);
+    const int ti = v.pos[i].t;
+    double acc[ATM_NACC] = {0};
+    const int n = static_cast<int>(nb.size());
+    for (int a = 0; a < n; a++)
+        for (int b = a + 1; b < n; b++) atm_triple<R>(v, ti, nb[a], nb[b], v.p + nb[a].j * MAXC, acc);
+    atm_write(v, i, acc);
+}
+
 /* ---- pass 4: force and virial from the CN dependence of C6 ---- */
 template <typename R>
 KANGD3_FN void cnforce_partial(const View<R> &v, int i, int o0, int ostride, double *acc) {
@@ -806,10 +959,11 @@ KANGD3_FN void atom_cnforce(const View<R> &v, int i) {
 template <typename R>
 struct HostArrays {
     std::vector<Pos4<R>> pos;
-    std::vector<R> offd_cn, offd_vdw, rcov, pairpar;
+    std::vector<R> offd_cn, offd_vdw, rcov, pairpar, r0ab;
 
     void set_types(const TypePars &tp, const Damping &d) {
         rcov.assign(tp.rcov.begin(), tp.rcov.end());
+        r0ab.assign(tp.r0ab.begin(), tp.r0ab.end());
         std::vector<double> pp;
         make_pairpar(tp, d, pp);
         pairpar.assign(pp.begin(), pp.end());

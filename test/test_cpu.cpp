@@ -99,6 +99,11 @@ static void run(const CellGrid &g, const TypePars &tp, const Damping &dmp, doubl
     v.offk_vdw = g.offk_vdw.data(); v.offd_vdw = h.offd_vdw.data();
     v.rcov = h.rcov.data(); v.pairpar = h.pairpar.data();
     v.c6ref = tp.c6ref.data(); v.cnref = tp.cnref.data(); v.mxc = tp.mxc.data();
+    // ATM (three-body) term: KANGD3_TEST_ATM = squared cutoff in Bohr^2 (must not exceed cnthr)
+    if (const char *e = std::getenv("KANGD3_TEST_ATM")) {
+        v.atm = 1; v.rthr3 = static_cast<R>(std::atof(e)); v.s9 = static_cast<R>(1.0); v.r0ab = h.r0ab.data();
+        if (std::atof(e) > cnthr) { std::fprintf(stderr, "KANGD3_TEST_ATM must not exceed cnthr\n"); std::exit(1); }
+    }
     v.cn = cn.data(); v.p = p.data(); v.dp = dp.data(); v.G = G.data(); v.dc6i = dc6i.data();
     const bool noev = std::getenv("KANGD3_TEST_NOEV") != nullptr;   // forces only: no energy/virial buffer (v.ev = nullptr)
     v.f = f.data(); v.ev = noev ? nullptr : ev.data();
@@ -112,6 +117,10 @@ static void run(const CellGrid &g, const TypePars &tp, const Damping &dmp, doubl
     for (int i = 0; i < n; i++) atom_weights(v, i);
     #pragma omp parallel for schedule(dynamic, 8)
     for (int i = 0; i < n; i++) { if (block) group_vdw(v, i); else if (noev) atom_vdw<VDW_OPT_NOEV>(v, i); else atom_vdw<0>(v, i); }
+    if (v.atm) {
+        #pragma omp parallel for schedule(dynamic, 1)
+        for (int i = 0; i < n; i++) atom_atm(v, i);
+    }
     #pragma omp parallel for schedule(dynamic, 8)
     for (int i = 0; i < n; i++) { if (block) group_cnforce(v, i); else atom_cnforce(v, i); }
 

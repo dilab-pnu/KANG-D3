@@ -68,6 +68,8 @@ PairD3Kang::PairD3Kang(LAMMPS *lmp) : Pair(lmp), impl(new Impl) {
     prune = 2;
     retune = 1;
     fast_math = 1;
+    atm = 0;
+    rthr3 = 0.0;
     timing = 0;
 }
 
@@ -77,15 +79,15 @@ PairD3Kang::~PairD3Kang() {
     const kangd3::Engine &g = impl->eng;
     if (timing && g.ncalls > 0 && comm->me == 0) {
         const double *t = g.t;
-        const double total = t[0] + t[1] + t[2] + t[3] + t[4] + t[5] + t[6];
+        const double total = t[0] + t[1] + t[2] + t[3] + t[4] + t[5] + t[6] + g.t_atm;
         utils::logmesg(lmp,
             "pair d3/kang timing over {} calls ({}, {} thread(s) per atom, cells {}x{}x{}, offsets cn {} vdw {}):\n"
             "  total {:.4f} s  ({:.3f} ms per call)\n"
             "  host cell list {:.4f} | upload {:.4f} | CN {:.4f} | weights {:.4f} | "
-            "two-body {:.4f} | CN force {:.4f} | download {:.4f}\n",
+            "two-body {:.4f} | ATM {:.4f} | CN force {:.4f} | download {:.4f}\n",
             g.ncalls, use_fp64 ? "fp64" : "fp32", g.tpa_used, g.nc_last[0], g.nc_last[1], g.nc_last[2],
             g.noff_cn_last, g.noff_vdw_last, total, 1.0e3 * total / g.ncalls,
-            t[0], t[1], t[2], t[3], t[4], t[5], t[6]);
+            t[0], t[1], t[2], t[3], t[4], g.t_atm, t[5], t[6]);
     }
     if (timing && g.dev_mem_used_mib >= 0 && comm->me == 0)
         utils::logmesg(lmp, "pair d3/kang: GPU memory in use after the first call: {} MiB (whole device)\n",
@@ -132,16 +134,19 @@ void PairD3Kang::allocate() {
      prune       : auto (default), yes or no: skip neighbor cells out of range of each atom (same results);
                    auto = yes, but kernel auto times it off and on and keeps the faster
      retune      : yes (default) or no: kernel auto measures again when the time per call drifts by 15 %
+     three_body  : yes or no (default no): add the three-body (Axilrod-Teller-Muto) term, s9 = 1
+     rcut3       : ATM cutoff in Angstrom (default 21.1670904 = 40 Bohr as in dftd3, or the CN cutoff if that is smaller);
+                   must not exceed cn_cutoff. For dftd3 parity set cn_cutoff 21.1670904.
      timing      : yes or no (default no)
 ------------------------------------------------------------------------- */
 
 void PairD3Kang::settings(int narg, char **arg) {
     const char *usage = "pair_style d3/kang damping functional [cutoff R] [cn_cutoff R] "
-                        "[precision fp32|fp64] [kernel auto|block|thread] [threads_per_atom N] [cell W] [prune auto|yes|no] [retune yes|no] [math strict|fast] [timing yes|no]";
+                        "[precision fp32|fp64] [kernel auto|block|thread] [threads_per_atom N] [cell W] [prune auto|yes|no] [retune yes|no] [math strict|fast] [three_body yes|no] [rcut3 R] [timing yes|no]";
     if (narg < 2) error->all(FLERR, "Illegal pair_style d3/kang command. Usage: {}", usage);
 
     // defaults: VASP DFT-D3 cutoffs, in Angstrom
-    double rcut_ang = 50.2, rcn_ang = 20.0;
+    double rcut_ang = 50.2, rcn_ang = 20.0, rcut3_ang = -1.0;
 
     if (utils::is_double(arg[0]))
         error->all(FLERR, "pair d3/kang: give the cutoffs as keywords in Angstrom, e.g. "
@@ -192,6 +197,11 @@ void PairD3Kang::settings(int narg, char **arg) {
             if (val == "fast") fast_math = 1;
             else if (val == "strict") fast_math = 0;
             else error->all(FLERR, "pair d3/kang: math must be strict or fast");
+        } else if (key == "three_body") {
+            atm = utils::logical(FLERR, val, false, lmp);
+        } else if (key == "rcut3") {
+            rcut3_ang = utils::numeric(FLERR, val, false, lmp);
+            if (rcut3_ang <= 0.0) error->all(FLERR, "pair d3/kang: rcut3 must be positive");
         } else if (key == "timing") {
             timing = utils::logical(FLERR, val, false, lmp);
         } else {
@@ -206,6 +216,16 @@ void PairD3Kang::settings(int narg, char **arg) {
     cnthr = rn * rn;
     if (comm->me == 0)
         utils::logmesg(lmp, "pair d3/kang: cutoff {:.4f} A, CN cutoff {:.4f} A\n", rcut_ang, rcn_ang);
+    rthr3 = 0.0;
+    if (atm) {
+        const double rc3_dftd3 = 40.0 * kangd3::AU_TO_ANG;      // 21.1670904 A
+        if (rcut3_ang < 0.0) rcut3_ang = std::min(rc3_dftd3, rcn_ang);
+        if (rcut3_ang > rcn_ang * (1.0 + 1.0e-12))
+            error->all(FLERR, "pair d3/kang: rcut3 ({:.4f} A) must not exceed cn_cutoff ({:.4f} A)", rcut3_ang, rcn_ang);
+        rthr3 = (rcut3_ang / kangd3::AU_TO_ANG) * (rcut3_ang / kangd3::AU_TO_ANG);
+        if (comm->me == 0)
+            utils::logmesg(lmp, "pair d3/kang: three-body (ATM) term on, cutoff {:.4f} A\n", rcut3_ang);
+    }
 }
 
 /* ----------------------------------------------------------------------
@@ -256,6 +276,8 @@ void PairD3Kang::init_style() {
     g.prune = prune;
     g.retune = retune;
     g.fast_math = fast_math;
+    g.atm = atm;
+    g.rthr3 = rthr3;
     g.timing = timing;
     g.init_device();
 
