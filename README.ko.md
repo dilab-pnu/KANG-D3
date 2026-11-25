@@ -114,7 +114,7 @@ damping 이름을 `zero`가 아니라 `original`로 한 것은, `zero`가 LAMMPS
 | `prune` | `yes`, `no`, `auto`: 범위 밖 셀 건너뛰기 (결과 같음) | `auto` |
 | `retune` | `yes`, `no`: 속도가 변하면 다시 측정 | `yes` |
 | `math` | `fast`, `strict`: BJ 항에서 sqrt 생략 (fp32 마지막 자리) | `fast` |
-| `atm` | `yes`, `no`: 3체(Axilrod-Teller-Muto) 항 추가, s9 = 1 | `no` |
+| `three_body` | `yes`, `no`: 3체(Axilrod-Teller-Muto) 항 추가, s9 = 1 | `no` |
 | `rcut3` | ATM 컷오프(Å), `cn_cutoff` 이하 | `min(21.1670904, cn_cutoff)` = 20.0 |
 
 ### 자동 튜닝
@@ -216,7 +216,7 @@ contrib/compare/ Python에서 다른 D3 구현과 비교
 ## 제한
 
 - MPI 1개, GPU 1개 (도메인 분할 없음).
-- 3체(ATM) 항은 선택 사항이다(`atm yes`).
+- 3체(ATM) 항은 선택 사항이다(`three_body yes`).
 - `units metal`만 지원한다.
 - 비주기 방향에서는 원자가 상자 안에 있다고 가정한다(LAMMPS의 `f`, `s`, `m`에서는 성립).
 

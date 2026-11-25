@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""LAMMPS pair style d3/kang with atm yes against the library (kangd3, fp64) on the same structure.
+"""LAMMPS pair style d3/kang with three_body yes against the library (kangd3, fp64) on the same structure.
 
 Compares energy, forces and pressure tensor of LAMMPS (Al32 triclinic, periodic) with python/kangd3, for
 atm off (bit-for-bit vs the same style) and atm on with the dftd3 cutoffs (cn_cutoff = rcut3 = 21.1670904) and with the
@@ -56,9 +56,9 @@ def main():
     print(f'{"case":28s} {"dE/E":>9s} {"dF/Fmax":>9s} {"dP/Pmax":>9s}')
     for name, args, cn, atm, rc3 in [
             ('atm off', 'cutoff 50.2 cn_cutoff 20.0 precision fp64', 20.0, False, None),
-            ('atm on, dftd3 cutoffs', 'cutoff 50.2 cn_cutoff 21.1670904 rcut3 21.1670904 atm yes precision fp64', 21.1670904, True, 21.1670904),
-            ('atm on, VASP default', 'cutoff 50.2 cn_cutoff 20.0 atm yes precision fp64', 20.0, True, None),
-            ('atm on, rcut3 10', 'cutoff 50.2 cn_cutoff 20.0 rcut3 10.0 atm yes precision fp64', 20.0, True, 10.0)]:
+            ('atm on, dftd3 cutoffs', 'cutoff 50.2 cn_cutoff 21.1670904 rcut3 21.1670904 three_body yes precision fp64', 21.1670904, True, 21.1670904),
+            ('atm on, VASP default', 'cutoff 50.2 cn_cutoff 20.0 three_body yes precision fp64', 20.0, True, None),
+            ('atm on, rcut3 10', 'cutoff 50.2 cn_cutoff 20.0 rcut3 10.0 three_body yes precision fp64', 20.0, True, 10.0)]:
         r, dump, log = run_lmp(z, pos, cell, args, 'a')
         if r.returncode:
             print(name, 'LAMMPS failed:\n', r.stderr[-500:], r.stdout[-500:]); ok = False; continue
@@ -71,7 +71,7 @@ def main():
                np.abs(p * BAR_EV_A3 - (-ref['stress'][[0, 1, 2, 5, 4, 3]])).max() / np.abs(ref['stress']).max()]
         ok &= err[0] < 1e-12 and err[1] < 1e-9 and err[2] < 1e-6
         print(f'{name:28s} {err[0]:9.1e} {err[1]:9.1e} {err[2]:9.1e}')
-    r, _, log = run_lmp(z, pos, cell, 'cutoff 50.2 cn_cutoff 20.0 rcut3 25.0 atm yes precision fp64', 'b')
+    r, _, log = run_lmp(z, pos, cell, 'cutoff 50.2 cn_cutoff 20.0 rcut3 25.0 three_body yes precision fp64', 'b')
     text = r.stdout + r.stderr + (open(log).read() if os.path.exists(log) else '')
     bad = r.returncode != 0 and 'rcut3' in text
     if not bad:
