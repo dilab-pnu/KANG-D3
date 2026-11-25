@@ -95,6 +95,24 @@ def structure(tag):
         pos = ((g[:, None, :] + basis[None]).reshape(-1, 3)) * a
         return np.full(len(pos), 13), pos, np.eye(3) * a * m
     k = int(tag[1:])
+    if tag[0] == "d":
+        # d<k>: pre-built slab .data file in D3CMP_DATA_DIR (no replication)
+        matches = sorted(Path(os.environ["D3CMP_DATA_DIR"]).glob(f"alslab_hc_k{k}_*.data"))
+        if len(matches) != 1:
+            raise FileNotFoundError(f"Expected 1 file for k={k} in {os.environ['D3CMP_DATA_DIR']}, got {matches}")
+        return read_lammps_data(matches[0])
+    if tag[0] == "f":
+        # f<k>: manuscript slab (D3CMP_DATA, 1,002 atoms, 24.3 x 24.3 A), vacuum extended to
+        # D3CMP_ZLEN (default 160 A) and replicated k x k x 1. Atoms are not moved in z.
+        z, pos, cell = read_lammps_data(os.environ["D3CMP_DATA"])
+        cell = cell.copy()
+        cell[2, 2] = float(os.environ.get("D3CMP_ZLEN", "160"))
+        shifts = [cell[0] * i + cell[1] * j for i in range(k) for j in range(k)]
+        pos = np.concatenate([pos + s for s in shifts])
+        z = np.tile(z, k * k)
+        cell[0] *= k
+        cell[1] *= k
+        return z, pos, cell
     z, pos, cell = read_lammps_data(REPO / "examples" / "slab_pe.data")
     shifts = [cell[0] * i + cell[1] * j for i in range(k) for j in range(k)]
     pos = np.concatenate([pos + s for s in shifts])
@@ -108,6 +126,7 @@ def structure(tag):
 # ------------------------------------------------------------------ implementations
 def make_kangd3(precision, **opts):
     from kangd3 import D3
+    opts.setdefault("kernel", os.environ.get("D3CMP_KANG_KERNEL", "auto"))
     d3 = D3("bj", "pbe", cutoff=RC, cn_cutoff=RCN, precision=precision, **opts,
             device=os.environ.get("KANGD3_DEVICE", "gpu"))      # cpu only for testing this script
 
@@ -286,7 +305,7 @@ def worker(impl, tag, repeat, outfile):
         for _ in range(2):                       # warm-up (and kangd3 kernel auto measurement)
             run(z, pos, cell)
         if impl.startswith("kangd3"):
-            for _ in range(12):
+            for _ in range(int(os.environ.get("D3CMP_KANG_WARMUP", "12"))):
                 run(z, pos, cell)
         ts = []
         for _ in range(repeat):
