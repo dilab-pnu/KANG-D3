@@ -3,7 +3,7 @@
 #   bash bench_d3.sh            (inside a GPU job; see submit_bench.sbatch)
 # Size ladder k = 1 2 3 4 6 8 12 16 24 32 48 64 (all benchmark scripts).
 # Env (optional): STRUCT (slab | hea | water, default slab): slab = slab_pe.data replicated k x k x 1 (440 atoms/cell),
-#                   hea = hea_fcc_n4_256.data k x k x k (256), water = water64.data k x k x k (192),
+#                   hea = hea_fcc_n4_256.data k x k x k (256), water = water85.data k x k x k (255),
 #                 SIZES (k values; defaults slab "1 2 3 4 6 8 12 16 24 32 48", hea/water "1 2 3 4 6 8 12 16"; about 1M atoms at most),
 #                 NSTEPS (20), TLIMIT (seconds per run, 1200), STATIC (1 = atoms fixed, default),
 #                 VARIANTS (default "0 1 2 3" = SevenNet d3, d3/kang thread, block, auto).
@@ -15,7 +15,7 @@ struct=${STRUCT:-slab}
 case $struct in
   slab)  data=$here/../../../examples/slab_pe.data;        elems="Al C H";         nzmode=one;  defsizes="1 2 3 4 6 8 12 16 24 32 48" ;;
   hea)   data=$here/../../../examples/hea_fcc_n4_256.data; elems="Cr Mn Fe Co Ni"; nzmode=same; defsizes="1 2 3 4 6 8 12 16" ;;
-  water) data=$here/../../../examples/water64.data;        elems="O H";           nzmode=same; defsizes="1 2 3 4 6 8 12 16" ;;
+  water) data=$here/../../../examples/water85.data;        elems="O H";           nzmode=same; defsizes="1 2 3 4 6 8 12 16" ;;
   *) echo "STRUCT must be slab, hea or water"; exit 1 ;;
 esac
 sizes=${SIZES:-$defsizes}

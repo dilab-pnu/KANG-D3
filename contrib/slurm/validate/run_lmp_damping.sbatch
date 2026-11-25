@@ -40,9 +40,9 @@ python3 - "$data" <<'EOT'
 import sys, numpy as np
 from dftd3.interface import *
 L = open(sys.argv[1]).read().split('\n'); i = L.index('Atoms # molecular') + 2
-A = np.array([l.split() for l in L[i:i+392]], float)
+A = np.array([l.split() for l in L[i:i+440]], float)
 Z = np.array([13, 6, 1])[A[:, 2].astype(int) - 1]; pos = A[:, 3:6]
-cell = np.diag([11.4551298552, 14.8806501874, 120.0]); B = 0.52917721090449243; H = 27.211386245988
+cell = np.diag([11.4551298552, 14.8806501874, 160.0]); B = 0.52917721090449243; H = 27.211386245988
 for name, P in [('original', ZeroDampingParam), ('bj', RationalDampingParam), ('zerom', ModifiedZeroDampingParam), ('bjm', ModifiedRationalDampingParam)]:
     m = DispersionModel(Z, pos / B, lattice=cell / B, periodic=np.array([True] * 3))
     m.set_realspace_cutoff(50.2 / B, 0.0, 20.0 / B)

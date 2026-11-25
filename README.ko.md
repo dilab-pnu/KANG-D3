@@ -103,8 +103,8 @@ damping 이름을 `zero`가 아니라 `original`로 한 것은, `zero`가 LAMMPS
 
 | 파일 | 원자 | 셀 (Å) | 종류 |
 |---|---|---|---|
-| `slab_pe.data` | 392 | 11.455 × 14.881 × 120 | 1 Al, 2 C, 3 H (Al(111) 4층 = molecule 0, MD에서 고정; 위에 비정질 폴리에틸렌) |
-| `water64.data` | 192 | 12.43 정육면체 | 1 O, 2 H (H2O 64개, 0.997 g/cc) |
+| `slab_pe.data` | 440 | 11.455 × 14.881 × 160 | 1 Al, 2 C, 3 H (Al(111) 6층 = molecule 0, MD에서 고정; 위에 비정질 폴리에틸렌) |
+| `water85.data` | 255 | 13.66 정육면체 | 1 O, 2 H (H2O 85개, 0.997 g/cc) |
 | `hea_fcc_n4_256.data` | 256 | 14.4 정육면체 | 1 Cr, 2 Mn, 3 Fe, 4 Co, 5 Ni (fcc, a = 3.60 Å) |
 
 ## 최적화

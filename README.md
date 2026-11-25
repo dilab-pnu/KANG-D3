@@ -105,8 +105,8 @@ See [examples/](examples/). It holds three smallest cells of the benchmark struc
 
 | File | Atoms | Cell (Å) | Types |
 |---|---|---|---|
-| `slab_pe.data` | 392 | 11.455 × 14.881 × 120 | 1 Al, 2 C, 3 H (Al(111) 4 layers = molecule 0, fixed in MD; amorphous polyethylene on top) |
-| `water64.data` | 192 | 12.43 cube | 1 O, 2 H (64 H2O, 0.997 g/cc) |
+| `slab_pe.data` | 440 | 11.455 × 14.881 × 160 | 1 Al, 2 C, 3 H (Al(111) 6 layers = molecule 0, fixed in MD; amorphous polyethylene on top) |
+| `water85.data` | 255 | 13.66 cube | 1 O, 2 H (85 H2O, 0.997 g/cc) |
 | `hea_fcc_n4_256.data` | 256 | 14.4 cube | 1 Cr, 2 Mn, 3 Fe, 4 Co, 5 Ni (fcc, a = 3.60 Å) |
 
 ## Optimization

@@ -5,7 +5,7 @@ peak GPU memory, and agreement with a reference.
     python3 compare_d3.py [--impl kangd3,kangd3_fp64,simple_dftd3,tad_dftd3,alchemi]
                           [--sizes s3,s5,n1,n2,n4,n10] [--repeat 5] [--out results.txt]
 
-Structures: s<m> = fcc Al, m x m x m cubic cells (4 m^3 atoms); n<k> = the 392-atom slab
+Structures: s<m> = fcc Al, m x m x m cubic cells (4 m^3 atoms); n<k> = the 440-atom slab
 (examples/slab_pe.data, Al(111) + polyethylene) replicated k x k. All periodic in x, y, z.
 Method: D3(BJ), PBE, two-body only, cutoffs 50.2 A (dispersion) and 20.0 A (CN); change with
 --cutoff/--cn-cutoff. s38 (219k atoms, 154 A cube) is the smallest fcc cell in which LASP-D3 uses

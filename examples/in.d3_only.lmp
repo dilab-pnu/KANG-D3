@@ -1,4 +1,4 @@
-# KANG-D3 example: D3 dispersion alone on the 392-atom Al(111) slab + polyethylene test structure (slab_pe.data).
+# KANG-D3 example: D3 dispersion alone on the 440-atom Al(111) slab + polyethylene test structure (slab_pe.data).
 # Run (one MPI rank, one GPU):   lmp -in in.d3_only.lmp
 units         metal
 boundary      p p p
