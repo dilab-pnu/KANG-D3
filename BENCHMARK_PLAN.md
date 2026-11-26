@@ -195,3 +195,8 @@ compare_d3.py의 KANG 추가 워밍업 12회(합계 14회)로는 auto 튜닝이 
   - KANG fp32 LAMMPS 정상상태 `216.0` / `386.1` / `440.0` ms/step (`641` / `627` / `697` MiB).
   - KANG fp32 Python `247.6` / `453.6` / `508.4` ms/call; LASP-D3 Python `16,493` / `64,613` / `83,038` ms/call.
 - 외부 구현(`SevenNet`, `MarcD3`, `Symmetrix D3Correction`, `ALCHEMI`, `torch-dftd`, `CPU`, `simple-dftd3`)의 실패 지점과 정밀도별 전체 표는 `results/two_body_20261126/README.md`를 참조한다.
+
+### ATM 중간 결과 및 커널 최적화 연계 (2026-11-26)
+
+- 진행 중인 잡 `9880`–`9882`의 ATM 중간 스냅샷과 실행 스크립트(`contrib/slurm/bench/atm/`)는 [`results/atm_20261126_partial/README.md`](results/atm_20261126_partial/README.md)에 정리했다.
+- fp32 혼합정밀도 `atm_triple`의 `double` 누산·`cbrt(r0ab)`·전역 `G` 참조 병목은 후속 브랜치 `feat/atm-kernel-perf`에서 최적화한 뒤 최종 ATM 측정을 마무리한다.
