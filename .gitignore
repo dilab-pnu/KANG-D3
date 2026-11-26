@@ -19,5 +19,6 @@ contrib/slurm/bench/*.out
 contrib/slurm/bench/*.err
 results/*.txt
 build-lib*/
+perf-runs/
 python/kangd3/libkangd3.so
 python/kangd3/__pycache__/
