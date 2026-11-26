@@ -1,0 +1,64 @@
+track	struct	case	code	peak_mib	detail
+lammps	slab_pe	k8.sevennet.1	1	524	1.02
+lammps	slab_pe	k12.sevennet	SKIP	-	-
+lammps	slab_pe	k16.sevennet	SKIP	-	-
+lammps	slab_pe	k24.sevennet	SKIP	-	-
+lammps	slab_pe	k32.sevennet	SKIP	-	-
+lammps	slab_pe	k48.sevennet	SKIP	-	-
+lammps	slab_pe	k32.marc-single.1	1	884	9.53
+lammps	slab_pe	k48.marc-single	SKIP	-	-
+lammps	slab_pe	k32.marc-double.1	1	948	6.98
+lammps	slab_pe	k48.marc-double	SKIP	-	-
+lammps	slab_pe	k6.cpu.1	124	1	900.04
+lammps	slab_pe	k8.cpu	SKIP	-	-
+lammps	slab_pe	k12.cpu	SKIP	-	-
+lammps	slab_pe	k16.cpu	SKIP	-	-
+lammps	slab_pe	k24.cpu	SKIP	-	-
+lammps	slab_pe	k32.cpu	SKIP	-	-
+lammps	slab_pe	k48.cpu	SKIP	-	-
+lammps	water85	k16.kang-fp64.1	124	742	900.08
+lammps	water85	k6.sevennet.1	1	396	0.91
+lammps	water85	k8.sevennet	SKIP	-	-
+lammps	water85	k12.sevennet	SKIP	-	-
+lammps	water85	k16.sevennet	SKIP	-	-
+lammps	water85	k8.marc-single.1	1	650	7.59
+lammps	water85	k12.marc-single	SKIP	-	-
+lammps	water85	k16.marc-single	SKIP	-	-
+lammps	water85	k8.marc-double.1	1	698	5.63
+lammps	water85	k12.marc-double	SKIP	-	-
+lammps	water85	k16.marc-double	SKIP	-	-
+lammps	water85	k6.cpu.1	124	1	900.03
+lammps	water85	k8.cpu	SKIP	-	-
+lammps	water85	k12.cpu	SKIP	-	-
+lammps	water85	k16.cpu	SKIP	-	-
+lammps	hea	k16.kang-fp64.1	124	880	900.09
+lammps	hea	k6.sevennet.1	1	396	0.91
+lammps	hea	k8.sevennet	SKIP	-	-
+lammps	hea	k12.sevennet	SKIP	-	-
+lammps	hea	k16.sevennet	SKIP	-	-
+lammps	hea	k8.marc-single.1	1	648	7.41
+lammps	hea	k12.marc-single	SKIP	-	-
+lammps	hea	k16.marc-single	SKIP	-	-
+lammps	hea	k8.marc-double.1	1	686	5.42
+lammps	hea	k12.marc-double	SKIP	-	-
+lammps	hea	k16.marc-double	SKIP	-	-
+lammps	hea	k4.cpu.1	124	1	900.03
+lammps	hea	k6.cpu	SKIP	-	-
+lammps	hea	k8.cpu	SKIP	-	-
+lammps	hea	k12.cpu	SKIP	-	-
+lammps	hea	k16.cpu	SKIP	-	-
+python	slab_pe	n2.torch_dftd	FAIL	23689	FAIL: OutOfMemoryError: CUDA out of memory. Tried to allocate 3.08 GiB. GPU 0 has a total capacity of 23.52 GiB of which 1.34 GiB is free. Including non-PyTorch memory, this process has 22.17 GiB memory in
+python	slab_pe	n3.alchemi	FAIL	11311	FAIL: OutOfMemoryError: CUDA out of memory. Tried to allocate 31.66 GiB. GPU 0 has a total capacity of 23.52 GiB of which 12.47 GiB is free. Including non-PyTorch memory, this process has 11.04 GiB memory i
+python	slab_pe	n12.simple_dftd3	FAIL	0	FAIL: timeout 900 s
+python	slab_pe	n8.symx_d3	FAIL	23149	"FAIL: RuntimeError: Kokkos ERROR: Cuda memory space failed to allocate 4.026 GiB (label=""DispersionGraph::distances"")."
+python	slab_pe	n8.symx_d3_fp64	FAIL	23151	"FAIL: RuntimeError: Kokkos ERROR: Cuda memory space failed to allocate 4.026 GiB (label=""DispersionGraph::distances"")."
+python	water85	w2.torch_dftd	FAIL	21429	FAIL: OutOfMemoryError: CUDA out of memory. Tried to allocate 10.07 GiB. GPU 0 has a total capacity of 23.52 GiB of which 2.59 GiB is free. Including non-PyTorch memory, this process has 20.92 GiB memory in
+python	water85	w2.alchemi	FAIL	22771	FAIL: OutOfMemoryError: CUDA out of memory. Tried to allocate 1.36 GiB. GPU 0 has a total capacity of 23.52 GiB of which 1.31 GiB is free. Including non-PyTorch memory, this process has 22.20 GiB memory in
+python	water85	w6.simple_dftd3	FAIL	0	FAIL: timeout 900 s
+python	water85	w3.symx_d3_fp64	FAIL	19103	"FAIL: RuntimeError: Kokkos ERROR: Cuda memory space failed to allocate 2.799 GiB (label=""D3::coordination_radial_derivatives"")."
+python	water85	w4.symx_d3	FAIL	17455	"FAIL: RuntimeError: Kokkos ERROR: Cuda memory space failed to allocate 19.9 GiB (label=""DispersionGraph::edge_vectors"")."
+python	hea	h2.torch_dftd	FAIL	21709	FAIL: OutOfMemoryError: CUDA out of memory. Tried to allocate 8.67 GiB. GPU 0 has a total capacity of 23.52 GiB of which 5.40 GiB is free. Including non-PyTorch memory, this process has 18.11 GiB memory in
+python	hea	h2.alchemi	FAIL	22819	FAIL: OutOfMemoryError: CUDA out of memory. Tried to allocate 1.37 GiB. GPU 0 has a total capacity of 23.52 GiB of which 1.23 GiB is free. Including non-PyTorch memory, this process has 22.28 GiB memory in
+python	hea	h6.simple_dftd3	FAIL	0	FAIL: timeout 900 s
+python	hea	h4.symx_d3	FAIL	15055	"FAIL: RuntimeError: Kokkos ERROR: Cuda memory space failed to allocate 17.09 GiB (label=""DispersionGraph::edge_vectors"")."
+python	hea	h4.symx_d3_fp64	FAIL	15057	"FAIL: RuntimeError: Kokkos ERROR: Cuda memory space failed to allocate 17.09 GiB (label=""DispersionGraph::edge_vectors"")."
