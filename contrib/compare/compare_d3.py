@@ -56,13 +56,14 @@ PBE_BJ = dict(s6=1.0, s8=0.7875, a1=0.4289, a2=4.4407)
 
 
 # ------------------------------------------------------------------ structures
-def read_lammps_data(path):
+def read_lammps_data(path, zmap=None):
     lines = Path(path).read_text().splitlines()
     box = {}
-    masses = {}
     atoms = []
     sec = None
+    style = None
     for ln in lines:
+        raw = ln
         t = ln.split("#")[0].split()
         if not t:
             continue
@@ -71,19 +72,37 @@ def read_lammps_data(path):
             continue
         if t[0] in ("Masses", "Atoms"):
             sec = t[0]
+            if sec == "Atoms" and "#" in raw:
+                hint = raw.split("#", 1)[1].strip().split()
+                if hint and hint[0] in ("atomic", "molecular"):
+                    style = hint[0]
             continue
         if t[0][0].isalpha():
             sec = None
             continue
-        if sec == "Masses":
-            masses[int(t[0])] = float(t[1])
-        elif sec == "Atoms":     # molecular: id mol type x y z
-            atoms.append((int(t[2]), float(t[3]), float(t[4]), float(t[5])))
-    zmap = {1: 13, 2: 6, 3: 1}           # Al C H (data file convention)
-    types = np.array([a[0] for a in atoms])
-    pos = np.array([a[1:] for a in atoms])
+        if sec == "Atoms":
+            is_atomic = (style == "atomic") if style is not None else (len(t) in (5, 8))
+            off = 1 if is_atomic else 2
+            atoms.append((int(t[0]), int(t[off]), float(t[off + 1]), float(t[off + 2]), float(t[off + 3])))
+    atoms.sort(key=lambda a: a[0])
+    if zmap is None:
+        zmap = {1: 13, 2: 6, 3: 1}       # Al C H (slab_pe convention)
+    types = np.array([a[1] for a in atoms])
+    pos = np.array([a[2:] for a in atoms])
     cell = np.diag([box[k][1] - box[k][0] for k in "xyz"])
     return np.array([zmap[t] for t in types]), pos, cell
+
+
+def _replicate(z, pos, cell, nx, ny, nz):
+    shifts = [cell[0] * i + cell[1] * j + cell[2] * l
+              for i in range(nx) for j in range(ny) for l in range(nz)]
+    pos = np.concatenate([pos + s for s in shifts])
+    z = np.tile(z, nx * ny * nz)
+    cell = cell.copy()
+    cell[0] *= nx
+    cell[1] *= ny
+    cell[2] *= nz
+    return z, pos, cell
 
 
 def structure(tag):
@@ -107,20 +126,16 @@ def structure(tag):
         z, pos, cell = read_lammps_data(os.environ["D3CMP_DATA"])
         cell = cell.copy()
         cell[2, 2] = float(os.environ.get("D3CMP_ZLEN", "160"))
-        shifts = [cell[0] * i + cell[1] * j for i in range(k) for j in range(k)]
-        pos = np.concatenate([pos + s for s in shifts])
-        z = np.tile(z, k * k)
-        cell[0] *= k
-        cell[1] *= k
-        return z, pos, cell
+        return _replicate(z, pos, cell, k, k, 1)
+    if tag[0] == "w":
+        z, pos, cell = read_lammps_data(REPO / "examples" / "water85.data", {1: 8, 2: 1})
+        return _replicate(z, pos, cell, k, k, k)
+    if tag[0] == "h":
+        z, pos, cell = read_lammps_data(REPO / "examples" / "hea_fcc_n4_256.data",
+                                        {1: 24, 2: 25, 3: 26, 4: 27, 5: 28})
+        return _replicate(z, pos, cell, k, k, k)
     z, pos, cell = read_lammps_data(REPO / "examples" / "slab_pe.data")
-    shifts = [cell[0] * i + cell[1] * j for i in range(k) for j in range(k)]
-    pos = np.concatenate([pos + s for s in shifts])
-    z = np.tile(z, k * k)
-    cell = cell.copy()
-    cell[0] *= k
-    cell[1] *= k
-    return z, pos, cell
+    return _replicate(z, pos, cell, k, k, 1)
 
 
 # ------------------------------------------------------------------ implementations
@@ -133,6 +148,7 @@ def make_kangd3(precision, **opts):
     def run(z, pos, cell):
         r = d3.compute(z, pos, cell, True)
         return r["energy"], r["forces"]
+    run.d3 = d3
     return run
 
 
@@ -290,10 +306,45 @@ def make_lasp_d3():
     return run
 
 
+def make_symx_d3(precision):
+    os.environ.setdefault("SYMMETRIX_NEIGHBOR_BACKEND", "kokkos")
+    import symmetrix
+    from symmetrix import D3Correction
+    from symmetrix.corrections import CorrectionPipeline
+    from ase import Atoms
+    native = symmetrix.load_backend(os.environ.get("D3CMP_SYMX_BACKEND", "cuda12-sm89"))
+    if not native._kokkos_is_initialized():
+        native._init_kokkos()
+    dtype = np.float32 if precision == "fp32" else np.float64
+    pipe = CorrectionPipeline(
+        [D3Correction(functional="pbe", damping="bj", cutoff=RC, coordination_cutoff=RCN,
+                      skin=float(os.environ.get("D3CMP_SYMX_SKIN", "0.5")))],
+        native=native, dtype=dtype,
+    )
+    st = {"props": ("energy", "forces")}
+
+    def run(z, pos, cell):
+        if "a" not in st:
+            st["a"] = Atoms(numbers=z, positions=pos, cell=cell, pbc=True)
+        a = st["a"]
+        a.positions[:] = pos
+        try:
+            r = pipe.calculate(a, st["props"])
+        except Exception:
+            if st["props"] != ("energy", "forces", "stress"):
+                st["props"] = ("energy", "forces", "stress")
+                r = pipe.calculate(a, st["props"])
+            else:
+                raise
+        return float(r["energy"]), np.asarray(r["forces"], dtype=np.float64)
+    return run
+
+
 IMPLS = {"kangd3_strict": lambda: make_kangd3("fp32", prune=False, fast_math=False),
          "kangd3": lambda: make_kangd3("fp32"), "kangd3_fp64": lambda: make_kangd3("fp64"),
          "simple_dftd3": make_simple_dftd3, "tad_dftd3": make_tad_dftd3, "alchemi": make_alchemi,
-         "lasp_d3": make_lasp_d3, "torch_dftd": make_torch_dftd, "sevennet_d3": make_sevennet_d3}
+         "lasp_d3": make_lasp_d3, "torch_dftd": make_torch_dftd, "sevennet_d3": make_sevennet_d3,
+         "symx_d3": lambda: make_symx_d3("fp32"), "symx_d3_fp64": lambda: make_symx_d3("fp64")}
 
 
 # ------------------------------------------------------------------ worker / driver
@@ -301,18 +352,32 @@ def worker(impl, tag, repeat, outfile):
     z, pos, cell = structure(tag)
     res = {"impl": impl, "tag": tag, "atoms": int(len(z))}
     try:
+        t_setup0 = time.perf_counter()
         run = IMPLS[impl]()
-        for _ in range(2):                       # warm-up (and kangd3 kernel auto measurement)
-            run(z, pos, cell)
+        run(z, pos, cell)
+        first_ms = 1e3 * (time.perf_counter() - t_setup0)
+        run(z, pos, cell)
+        warm_calls = 2
         if impl.startswith("kangd3"):
-            for _ in range(int(os.environ.get("D3CMP_KANG_WARMUP", "12"))):
-                run(z, pos, cell)
+            if "D3CMP_KANG_WARMUP" in os.environ:
+                n_extra = int(os.environ["D3CMP_KANG_WARMUP"])
+                for _ in range(n_extra):
+                    run(z, pos, cell)
+                warm_calls += n_extra
+            else:
+                n_extra = 0
+                while getattr(run, "d3", None) is not None and run.d3.tuning and n_extra < 400:
+                    run(z, pos, cell)
+                    n_extra += 1
+                warm_calls += n_extra
+        setup_s = time.perf_counter() - t_setup0
         ts = []
         for _ in range(repeat):
             t0 = time.perf_counter()
             e, f = run(z, pos, cell)
             ts.append(time.perf_counter() - t0)
-        res.update(ok=True, ms=1e3 * float(np.median(ts)), energy=float(e),
+        res.update(ok=True, ms=1e3 * float(np.median(ts)), first_ms=first_ms, setup_s=setup_s,
+                   warm_calls=warm_calls, energy=float(e),
                    mem_in_worker=gpu_mem())     # read while this process still holds its GPU memory
         np.save(outfile, np.asarray(f))
     except Exception as ex:                       # noqa: BLE001
@@ -334,10 +399,17 @@ def driver(args):
     tags = args.sizes.split(",")
     base = gpu_mem()
     rows = []
+    failed = set()
     tmp = Path(tempfile.mkdtemp(prefix="d3cmp."))
     for tag in tags:
         ref_f = ref_e = None
         for impl in ["kangd3_fp64"] + [i for i in impls if i != "kangd3_fp64"]:
+            if impl in failed:
+                r = {"impl": impl, "tag": tag, "ok": False, "error": "skipped after failure"}
+                if impl in impls:
+                    rows.append(r)
+                    print(fmt(r), flush=True)
+                continue
             fout = tmp / f"{impl}_{tag}.npy"
             peak = [base or 0]
             stop = threading.Event()
@@ -370,7 +442,9 @@ def driver(args):
                 if ref_f is not None:
                     r["dE_atom"] = abs(r["energy"] - ref_e) / r["atoms"]
                     r["dF_max"] = float(np.abs(f - ref_f).max())
-            if impl in impls or impl != "kangd3_fp64":
+            else:
+                failed.add(impl)
+            if impl in impls:
                 rows.append(r)
                 print(fmt(r), flush=True)
     text = "\n".join([f"D3(BJ)/PBE, cutoff {float(os.environ.get('D3CMP_CUTOFF', 50.2))} A, CN cutoff {float(os.environ.get('D3CMP_CN_CUTOFF', 20.0))} A", HEADER] + [fmt(r) for r in rows] + ["", NOTE])
@@ -379,8 +453,13 @@ def driver(args):
     print("\n" + text)
 
 
-HEADER = f"{'cell':>5} {'atoms':>7} {'implementation':<14} {'ms/call':>10} {'GPU MiB':>8} {'dE/atom (eV)':>13} {'max dF (eV/A)':>14}  status"
+HEADER = (f"{'cell':>5} {'atoms':>7} {'implementation':<14} {'ms/call':>10} {'first_ms':>10} "
+          f"{'setup_s':>8} {'warm':>5} {'GPU MiB':>8} {'dE/atom (eV)':>13} {'max dF (eV/A)':>14}  status")
 NOTE = ("ms/call: median wall time of one energy+forces evaluation from positions (after warm-up).\n"
+        "first_ms: wall time from implementation construction through the first call (includes handle/graph setup).\n"
+        "setup_s: total wall time from implementation construction through all warm-up calls.\n"
+        "warm: total warm-up calls before timed repeats (KANG-D3 runs until d3.tuning finishes unless D3CMP_KANG_WARMUP is set).\n"
+        "symx_d3 / symx_d3_fp64: Symmetrix D3Correction reuses its neighbor graph on fixed positions; graph build cost is in first_ms.\n"
         f"CPU codes use OMP_NUM_THREADS={os.environ.get('OMP_NUM_THREADS', 'unset')} threads.\n"
         "GPU MiB: peak nvidia-smi memory.used minus the idle value (all processes on the GPU).\n"
         "dE, dF: against kangd3 in fp64.")
@@ -390,6 +469,7 @@ def fmt(r):
     f = lambda v, s: (s % v) if isinstance(v, (int, float)) else "-"   # noqa: E731
     st = "ok" if r.get("ok") else "FAIL: " + r.get("error", "")
     return (f"{r['tag']:>5} {f(r.get('atoms'), '%d'):>7} {r['impl']:<14} {f(r.get('ms'), '%.2f'):>10} "
+            f"{f(r.get('first_ms'), '%.2f'):>10} {f(r.get('setup_s'), '%.2f'):>8} {f(r.get('warm_calls'), '%d'):>5} "
             f"{f(r.get('gpu_mib'), '%d'):>8} {f(r.get('dE_atom'), '%.2e'):>13} {f(r.get('dF_max'), '%.2e'):>14}  {st}")
 
 
