@@ -1,0 +1,14 @@
+   n1     440 kangd3_fp64        406.43     606.72    33.11    69      461      0.00e+00       0.00e+00  ok
+   n1     440 kangd3              43.04     163.73     2.39    45      435      1.19e-08       7.32e-08  ok
+   n1     440 lasp_d3           1820.61    1945.55     3.77     2      439      2.41e-06       2.55e-05  ok
+   n1     440 lasp_d3_fp64      5132.05    5258.71    10.39     2      575      1.26e-08       2.55e-05  ok
+   n1     440 simple_dftd3     21339.54   21376.48    42.78     2        0      2.91e-09       3.30e-09  ok
+   n1     440 torch_dftd              -          -        -     -    23649             -              -  FAIL: OutOfMemoryError: CUDA out of memory. Tried to allocate 3.77 GiB. GPU 0 has a total capacity of 23.52 GiB of which 791.81 MiB is free. Including non-PyTorch memory, this process has 22.73 GiB memory i
+   w1     255 kangd3_fp64        570.48     746.48    23.92    41      451      0.00e+00       0.00e+00  ok
+   w1     255 kangd3              61.44     196.21     2.20    33      429      1.91e-09       3.74e-08  ok
+   w1     255 lasp_d3           3081.39    3201.94     6.28     2      439      1.84e-07       3.20e-07  ok
+   w1     255 lasp_d3_fp64      7815.07    7942.86    15.76     2      575      7.55e-09       3.15e-07  ok
+   w1     255 simple_dftd3     27193.55   27206.45    54.40     2        0      1.48e-10       3.51e-09  ok
+   w1       - torch_dftd              -          -        -     -        -             -              -  FAIL: skipped after failure
+   h1     256 kangd3_fp64        413.58     597.14    21.43    49      443      0.00e+00       0.00e+00  ok
+   h1     256 kangd3              46.83     181.26     1.73    33      425      7.74e-09       9.93e-08  ok
