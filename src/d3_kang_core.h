@@ -68,6 +68,7 @@ struct TypePars {
     std::vector<double> rcov;      // [nt]            Bohr
     std::vector<double> r2r4;      // [nt]
     std::vector<double> r0ab;      // [nt*nt]         Bohr
+    std::vector<double> r0c;       // [nt*nt]         cbrt(r0ab) (Bohr^(1/3))
     std::vector<double> c6ref;     // [nt*nt*MAXC*MAXC]  C6 reference values (a.u.)
     std::vector<double> cnref;     // [nt*MAXC]       reference CN of each element reference
     std::vector<int> mxc;          // [nt]            number of references of each element
@@ -98,6 +99,7 @@ inline void load_type_pars(const std::vector<int> &Z, TypePars &tp) {
     tp.rcov.assign(nt, 0.0);
     tp.r2r4.assign(nt, 0.0);
     tp.r0ab.assign(nt * nt, 0.0);
+    tp.r0c.assign(nt * nt, 0.0);
     tp.c6ref.assign(nt * nt * MAXC * MAXC, -1.0);
     tp.cnref.assign(nt * MAXC, 0.0);
     tp.mxc.assign(nt, 0);
@@ -105,8 +107,10 @@ inline void load_type_pars(const std::vector<int> &Z, TypePars &tp) {
     for (int i = 0; i < nt; i++) {
         tp.rcov[i] = RCOV_REF[Z[i] - 1] * (AU_TO_ANG / KANGD3_PARAM_AU_TO_ANG);
         tp.r2r4[i] = R2R4_REF[Z[i] - 1];
-        for (int j = 0; j < nt; j++)
+        for (int j = 0; j < nt; j++) {
             tp.r0ab[i * nt + j] = r0ab_table[Z[i] - 1][Z[j] - 1] / KANGD3_PARAM_AU_TO_ANG;
+            tp.r0c[i * nt + j] = std::cbrt(tp.r0ab[i * nt + j]);
+        }
     }
 
     // Each row: C6ref, Z1 + 100*(ref1-1), Z2 + 100*(ref2-1), CNref1, CNref2
@@ -381,6 +385,7 @@ struct View {
     int atm = 0;                   // 1: add the three-body (ATM) term (needs rthr3 <= cnthr)
     R rthr3 = 0, s9 = 1;           // ATM: squared cutoff (Bohr^2), prefactor
     const R *r0ab = nullptr;       // [nt*nt]   ATM damping radii (Bohr)
+    const R *r0c = nullptr;        // [nt*nt]   cbrt(r0ab) (Bohr^(1/3))
 
     const Pos4<R> *pos;            // [n]       position in its cell and type, cell-sorted
     const int *cxyz;               // [3n]
@@ -751,14 +756,13 @@ constexpr double ATM_SIGN = 1.0;           // E > 0 for an equilateral triple (r
 /* Energy E of one triple and its derivatives with respect to a, b, c (Ea, Eb, Ec).
    r0prod = r0_ij r0_ik r0_jk. */
 template <typename R>
-KANGD3_FN void atm_triple_term(R a, R b, R c, R r0prod, R c9, R &E, R &Ea, R &Eb, R &Ec) {
+KANGD3_FN void atm_triple_term(R a, R b, R c, R sr, R c9, R &E, R &Ea, R &Eb, R &Ec) {
     const R one = static_cast<R>(1.0);
     const R P = a * b * c, iP = one / P;
     const R X = a + b - c, Y = a - b + c, Z = -a + b + c;
     const R N = X * Y * Z;
     const R G = one + static_cast<R>(0.375) * N * iP;
     const R pm32 = iP / d3_sqrt(P);                         // P^-3/2
-    const R sr = static_cast<R>(ATM_SR9) * d3_cbrt(r0prod);
     const R q = sr * sr / d3_cbrt(P);
     const R q2 = q * q, q4 = q2 * q2;
     const R u = static_cast<R>(6.0) * q4 * q4;              // 6 (sr9 R0av / rbar)^16
@@ -829,8 +833,8 @@ KANGD3_FN int atm_gather(const View<R> &v, int i, int o0, int ostride, AtmNb<R> 
 
 /* One triple (i, A, B) seen from atom i; pa = the p weights of atom A.j. Adds to acc (ATM_NACC)
    and returns false when A and B are farther apart than the cutoff. */
-template <typename R>
-KANGD3_FN bool atm_triple(const View<R> &v, int ti, const AtmNb<R> &A, const AtmNb<R> &B, const R *pa, double *acc) {
+template <typename R, typename Acc = R>
+KANGD3_FN bool atm_triple(const View<R> &v, int ti, const AtmNb<R> &A, const AtmNb<R> &B, const R *pa, Acc *acc) {
     const R ex = B.x - A.x, ey = B.y - A.y, ez = B.z - A.z;
     const R c2 = ex * ex + ey * ey + ez * ez;
     if (c2 > v.rthr3) return false;
@@ -841,24 +845,25 @@ KANGD3_FN bool atm_triple(const View<R> &v, int ti, const AtmNb<R> &A, const Atm
     const int mj = v.mxc[A.t];
     R c6jk = 0;
     for (int a = 0; a < mj; a++) c6jk += pa[a] * gk[a];
-    const R r0prod = v.r0ab[ti * v.nt + A.t] * v.r0ab[ti * v.nt + B.t] * v.r0ab[A.t * v.nt + B.t];
+    const R sr = static_cast<R>(ATM_SR9) * v.r0c[ti * v.nt + A.t] * v.r0c[ti * v.nt + B.t] * v.r0c[A.t * v.nt + B.t];
     const R c9 = static_cast<R>(ATM_SIGN) * v.s9 * d3_sqrt(A.c6 * B.c6 * c6jk);
     R E, Ea, Eb, Ec;
-    atm_triple_term<R>(a2, b2, c2, r0prod, c9, E, Ea, Eb, Ec);
-    const double third = 1.0 / 3.0;
-    acc[0] += E * third;
+    atm_triple_term<R>(a2, b2, c2, sr, c9, E, Ea, Eb, Ec);
+    const R third = static_cast<R>(1.0 / 3.0);
+    const R two = static_cast<R>(2.0);
+    acc[0] += static_cast<Acc>(E * third);
     // dc6i = -dE/dCN_i;  dE/dCN_i = E/2 * (dC6_ij/C6_ij + dC6_ik/C6_ik)
-    if (A.c6 > 0 && B.c6 > 0) acc[1] -= 0.5 * E * (A.dc6 / A.c6 + B.dc6 / B.c6);
-    acc[2] += 2.0 * (Ea * A.x + Eb * B.x);
-    acc[3] += 2.0 * (Ea * A.y + Eb * B.y);
-    acc[4] += 2.0 * (Ea * A.z + Eb * B.z);
-    const R sa = static_cast<R>(-2.0 * third) * Ea, sb = static_cast<R>(-2.0 * third) * Eb, sc = static_cast<R>(-2.0 * third) * Ec;
-    acc[5] += sa * A.x * A.x + sb * B.x * B.x + sc * ex * ex;
-    acc[6] += sa * A.y * A.y + sb * B.y * B.y + sc * ey * ey;
-    acc[7] += sa * A.z * A.z + sb * B.z * B.z + sc * ez * ez;
-    acc[8] += sa * A.x * A.y + sb * B.x * B.y + sc * ex * ey;
-    acc[9] += sa * A.x * A.z + sb * B.x * B.z + sc * ex * ez;
-    acc[10] += sa * A.y * A.z + sb * B.y * B.z + sc * ey * ez;
+    if (A.c6 > 0 && B.c6 > 0) acc[1] -= static_cast<Acc>(static_cast<R>(0.5) * E * (A.dc6 / A.c6 + B.dc6 / B.c6));
+    acc[2] += static_cast<Acc>(two * (Ea * A.x + Eb * B.x));
+    acc[3] += static_cast<Acc>(two * (Ea * A.y + Eb * B.y));
+    acc[4] += static_cast<Acc>(two * (Ea * A.z + Eb * B.z));
+    const R sa = static_cast<R>(-2.0 / 3.0) * Ea, sb = static_cast<R>(-2.0 / 3.0) * Eb, sc = static_cast<R>(-2.0 / 3.0) * Ec;
+    acc[5] += static_cast<Acc>(sa * A.x * A.x + sb * B.x * B.x + sc * ex * ex);
+    acc[6] += static_cast<Acc>(sa * A.y * A.y + sb * B.y * B.y + sc * ey * ey);
+    acc[7] += static_cast<Acc>(sa * A.z * A.z + sb * B.z * B.z + sc * ez * ez);
+    acc[8] += static_cast<Acc>(sa * A.x * A.y + sb * B.x * B.y + sc * ex * ey);
+    acc[9] += static_cast<Acc>(sa * A.x * A.z + sb * B.x * B.z + sc * ex * ez);
+    acc[10] += static_cast<Acc>(sa * A.y * A.z + sb * B.y * B.z + sc * ey * ez);
     return true;
 }
 
@@ -882,7 +887,7 @@ inline void atom_atm(const View<R> &v, int i) {
     double acc[ATM_NACC] = {0};
     const int n = static_cast<int>(nb.size());
     for (int a = 0; a < n; a++)
-        for (int b = a + 1; b < n; b++) atm_triple<R>(v, ti, nb[a], nb[b], v.p + nb[a].j * MAXC, acc);
+        for (int b = a + 1; b < n; b++) atm_triple<R, double>(v, ti, nb[a], nb[b], v.p + nb[a].j * MAXC, acc);
     atm_write(v, i, acc);
 }
 
@@ -959,11 +964,12 @@ KANGD3_FN void atom_cnforce(const View<R> &v, int i) {
 template <typename R>
 struct HostArrays {
     std::vector<Pos4<R>> pos;
-    std::vector<R> offd_cn, offd_vdw, rcov, pairpar, r0ab;
+    std::vector<R> offd_cn, offd_vdw, rcov, pairpar, r0ab, r0c;
 
     void set_types(const TypePars &tp, const Damping &d) {
         rcov.assign(tp.rcov.begin(), tp.rcov.end());
         r0ab.assign(tp.r0ab.begin(), tp.r0ab.end());
+        r0c.assign(tp.r0c.begin(), tp.r0c.end());
         std::vector<double> pp;
         make_pairpar(tp, d, pp);
         pairpar.assign(pp.begin(), pp.end());
