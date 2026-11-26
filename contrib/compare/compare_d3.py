@@ -52,6 +52,8 @@ AU = 0.52917726
 HA = 27.21138505
 RC = float(os.environ.get("D3CMP_CUTOFF", "50.2"))      # set by --cutoff / --cn-cutoff
 RCN = float(os.environ.get("D3CMP_CN_CUTOFF", "20.0"))
+ATM = os.environ.get("D3CMP_ATM", "0") == "1"
+RATM = float(os.environ.get("D3CMP_RATM", "21.1670904"))
 PBE_BJ = dict(s6=1.0, s8=0.7875, a1=0.4289, a2=4.4407)
 
 
@@ -142,6 +144,9 @@ def structure(tag):
 def make_kangd3(precision, **opts):
     from kangd3 import D3
     opts.setdefault("kernel", os.environ.get("D3CMP_KANG_KERNEL", "auto"))
+    if ATM:
+        opts.setdefault("atm", True)
+        opts.setdefault("rcut3", RATM)
     d3 = D3("bj", "pbe", cutoff=RC, cn_cutoff=RCN, precision=precision, **opts,
             device=os.environ.get("KANGD3_DEVICE", "gpu"))      # cpu only for testing this script
 
@@ -154,17 +159,19 @@ def make_kangd3(precision, **opts):
 
 def make_simple_dftd3():
     from dftd3.interface import DispersionModel, RationalDampingParam
-    par = RationalDampingParam(s9=0.0, **PBE_BJ)
+    par = RationalDampingParam(s9=1.0 if ATM else 0.0, **PBE_BJ)
 
     def run(z, pos, cell):
         m = DispersionModel(z, pos / AU, lattice=cell / AU, periodic=np.array([True, True, True]))
-        m.set_realspace_cutoff(RC / AU, 0.0, RCN / AU)
+        m.set_realspace_cutoff(RC / AU, RATM / AU if ATM else 0.0, RCN / AU)
         r = m.get_dispersion(par, grad=True)
         return r["energy"] * HA, -np.asarray(r["gradient"]) * HA / AU
     return run
 
 
 def make_tad_dftd3():
+    if ATM:
+        raise NotImplementedError("no ATM support")
     # tad-dftd3 (0.7) has no periodic boundary conditions: it treats the cell as a molecule, so it
     # is skipped here (all structures in this script are periodic). Kept for molecular tests.
     if os.environ.get("D3CMP_ALLOW_NONPERIODIC") != "1":
@@ -212,6 +219,8 @@ def _d3_tables_from_headers():
 
 
 def make_alchemi():
+    if ATM:
+        raise NotImplementedError("no ATM support")
     # NVIDIA ALCHEMI toolkit-ops, real-space DFT-D3(BJ) (Warp kernels) with its own neighbour list.
     # One cutoff for everything: its CN sum uses the same neighbour list as the dispersion sum,
     # so CN pairs beyond RCN are included (negligible: the CN counting function is ~0 there).
@@ -262,28 +271,35 @@ def make_torch_dftd():
     from torch_dftd.torch_dftd3_calculator import TorchDFTD3Calculator
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     return _ase_runner(TorchDFTD3Calculator(damping="bj", xc="pbe", device=dev, cutoff=RC,
-                                            cnthr=RCN, dtype=torch.float32))
+                                            cnthr=RCN, abc=ATM, dtype=torch.float32))
 
 
 def make_sevennet_d3():
+    if ATM:
+        raise NotImplementedError("no ATM support")
     from sevenn.calculator import D3Calculator
     return _ase_runner(D3Calculator(damping_type="damp_bj", functional_name="pbe",
                                     vdw_cutoff=(RC / AU) ** 2, cn_cutoff=(RCN / AU) ** 2))
 
 
-def make_lasp_d3():
+def make_lasp_d3(double=False):
     # LASP-D3 C API (src/d3.h): positions/cell in A (converted inside), cutoffs in Bohr,
-    # enums BJ_DAMPING=1, PBE=0, elements = atomic numbers (uint16), all float32.
+    # enums BJ_DAMPING=1, PBE=0, elements = atomic numbers (uint16).
     import ctypes as C
-    lib = C.CDLL(os.environ.get("LASPD3_LIB", "libd3.so"))
-    f32p = np.ctypeslib.ndpointer(np.float32, flags="C_CONTIGUOUS")
+    env_var = "LASPD3_LIB_FP64" if double else "LASPD3_LIB"
+    lib = C.CDLL(os.environ.get(env_var, "libd3.so"))
+    rt, ct = (np.float64, C.c_double) if double else (np.float32, C.c_float)
+    fp = np.ctypeslib.ndpointer(rt, flags="C_CONTIGUOUS")
     u16p = np.ctypeslib.ndpointer(np.uint16, flags="C_CONTIGUOUS")
     lib.init_d3_handle.restype = C.c_void_p
-    lib.init_d3_handle.argtypes = [u16p, C.c_uint64, C.c_uint64, C.c_float, C.c_float, C.c_int, C.c_int]
-    lib.set_atoms.argtypes = [C.c_void_p, f32p, u16p, C.c_uint64]
-    lib.set_cell.argtypes = [C.c_void_p, f32p]
+    lib.init_d3_handle.argtypes = [u16p, C.c_uint64, C.c_uint64, ct, ct, C.c_int, C.c_int]
+    if ATM:
+        lib.init_d3_handle_with_atm.restype = C.c_void_p
+        lib.init_d3_handle_with_atm.argtypes = [u16p, C.c_uint64, C.c_uint64, ct, ct, ct, C.c_int, C.c_int]
+    lib.set_atoms.argtypes = [C.c_void_p, fp, u16p, C.c_uint64]
+    lib.set_cell.argtypes = [C.c_void_p, fp]
     lib.compute_dispersion_energy_from_handle_status.restype = C.c_uint16
-    lib.compute_dispersion_energy_from_handle_status.argtypes = [C.c_void_p, C.POINTER(C.c_float), f32p, f32p]
+    lib.compute_dispersion_energy_from_handle_status.argtypes = [C.c_void_p, C.POINTER(ct), fp, fp]
     lib.free_d3_handle.argtypes = [C.c_void_p]
     state = {}
 
@@ -291,14 +307,17 @@ def make_lasp_d3():
         n = len(z)
         if "h" not in state:
             elems = np.ascontiguousarray(np.unique(z), dtype=np.uint16)
-            state["h"] = lib.init_d3_handle(elems, len(elems), n, RC / AU, RCN / AU, 1, 0)
+            if ATM:
+                state["h"] = lib.init_d3_handle_with_atm(elems, len(elems), n, RC / AU, RCN / AU, RATM / AU, 1, 0)
+            else:
+                state["h"] = lib.init_d3_handle(elems, len(elems), n, RC / AU, RCN / AU, 1, 0)
             state["z"] = np.ascontiguousarray(z, dtype=np.uint16)
-            state["f"] = np.zeros((n, 3), np.float32)
-            state["s"] = np.zeros(9, np.float32)
+            state["f"] = np.zeros((n, 3), rt)
+            state["s"] = np.zeros(9, rt)
         h = state["h"]
-        lib.set_atoms(h, np.ascontiguousarray(pos, dtype=np.float32), state["z"], n)
-        lib.set_cell(h, np.ascontiguousarray(cell, dtype=np.float32))     # rows = lattice vectors
-        e = C.c_float()
+        lib.set_atoms(h, np.ascontiguousarray(pos, dtype=rt), state["z"], n)
+        lib.set_cell(h, np.ascontiguousarray(cell, dtype=rt))     # rows = lattice vectors
+        e = ct()
         st = lib.compute_dispersion_energy_from_handle_status(h, C.byref(e), state["f"], state["s"])
         if st & 1:
             raise RuntimeError("LASP-D3: neighbour list overflow")
@@ -307,6 +326,8 @@ def make_lasp_d3():
 
 
 def make_symx_d3(precision):
+    if ATM:
+        raise NotImplementedError("no ATM support")
     os.environ.setdefault("SYMMETRIX_NEIGHBOR_BACKEND", "kokkos")
     import symmetrix
     from symmetrix import D3Correction
@@ -343,7 +364,8 @@ def make_symx_d3(precision):
 IMPLS = {"kangd3_strict": lambda: make_kangd3("fp32", prune=False, fast_math=False),
          "kangd3": lambda: make_kangd3("fp32"), "kangd3_fp64": lambda: make_kangd3("fp64"),
          "simple_dftd3": make_simple_dftd3, "tad_dftd3": make_tad_dftd3, "alchemi": make_alchemi,
-         "lasp_d3": make_lasp_d3, "torch_dftd": make_torch_dftd, "sevennet_d3": make_sevennet_d3,
+         "lasp_d3": lambda: make_lasp_d3(False), "lasp_d3_fp64": lambda: make_lasp_d3(True),
+         "torch_dftd": make_torch_dftd, "sevennet_d3": make_sevennet_d3,
          "symx_d3": lambda: make_symx_d3("fp32"), "symx_d3_fp64": lambda: make_symx_d3("fp64")}
 
 
@@ -447,7 +469,8 @@ def driver(args):
             if impl in impls:
                 rows.append(r)
                 print(fmt(r), flush=True)
-    text = "\n".join([f"D3(BJ)/PBE, cutoff {float(os.environ.get('D3CMP_CUTOFF', 50.2))} A, CN cutoff {float(os.environ.get('D3CMP_CN_CUTOFF', 20.0))} A", HEADER] + [fmt(r) for r in rows] + ["", NOTE])
+    atm_hdr = f", ATM on, rcut3 {RATM} A" if ATM else ""
+    text = "\n".join([f"D3(BJ)/PBE, cutoff {float(os.environ.get('D3CMP_CUTOFF', 50.2))} A, CN cutoff {float(os.environ.get('D3CMP_CN_CUTOFF', 20.0))} A{atm_hdr}", HEADER] + [fmt(r) for r in rows] + ["", NOTE])
     if args.out:
         Path(args.out).write_text(text + "\n")
     print("\n" + text)
