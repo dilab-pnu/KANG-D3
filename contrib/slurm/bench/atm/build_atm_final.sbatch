@@ -1,6 +1,7 @@
 #!/bin/bash
-#SBATCH -p a6000
-#SBATCH -c 8
+#SBATCH -p gpu
+#SBATCH --gres=gpu:1
+#SBATCH -c 6
 #SBATCH -t 01:30:00
 #SBATCH --output=/home/polar2251/1_KANG_D3/bench-atm-final/final-atm/build.%j.out
 #SBATCH --error=/home/polar2251/1_KANG_D3/bench-atm-final/final-atm/build.%j.err
