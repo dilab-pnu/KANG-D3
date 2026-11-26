@@ -1,0 +1,23 @@
+D3(BJ)/PBE, cutoff 50.2021628 A, CN cutoff 21.1670904 A, ATM on, rcut3 21.1670904 A
+ cell   atoms implementation    ms/call   first_ms  setup_s  warm  GPU MiB  dE/atom (eV)  max dF (eV/A)  status
+   w1     255 kangd3_fp64        555.33     689.12    23.34    41      451      0.00e+00       0.00e+00  ok
+   w1     255 kangd3              31.16     153.69     1.19    34      429      1.57e-09       3.70e-08  ok
+   w2    2040 kangd3_fp64       4192.92    4509.49   313.04    69      609      0.00e+00       0.00e+00  ok
+   w2    2040 kangd3             146.50     288.07    11.06    69      521      4.97e-09       4.10e-08  ok
+   w3       - kangd3_fp64             -          -        -     -      611             -              -  FAIL: timeout 900 s
+   w3    6885 kangd3             501.24     645.76    36.44    69      521             -              -  ok
+   w4       - kangd3_fp64             -          -        -     -        -             -              -  FAIL: skipped after failure
+   w4   16320 kangd3            1133.43    1261.15    84.04    69      523             -              -  ok
+   w6       - kangd3_fp64             -          -        -     -        -             -              -  FAIL: skipped after failure
+   w6   55080 kangd3            3839.84    3970.87   283.01    69      535             -              -  ok
+   w8       - kangd3_fp64             -          -        -     -        -             -              -  FAIL: skipped after failure
+   w8  130560 kangd3            9122.62    9278.43   554.10    57      553             -              -  ok
+
+ms/call: median wall time of one energy+forces evaluation from positions (after warm-up).
+first_ms: wall time from implementation construction through the first call (includes handle/graph setup).
+setup_s: total wall time from implementation construction through all warm-up calls.
+warm: total warm-up calls before timed repeats (KANG-D3 runs until d3.tuning finishes unless D3CMP_KANG_WARMUP is set).
+symx_d3 / symx_d3_fp64: Symmetrix D3Correction reuses its neighbor graph on fixed positions; graph build cost is in first_ms.
+CPU codes use OMP_NUM_THREADS=6 threads.
+GPU MiB: peak nvidia-smi memory.used minus the idle value (all processes on the GPU).
+dE, dF: against kangd3 in fp64.

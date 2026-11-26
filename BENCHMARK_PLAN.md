@@ -199,4 +199,11 @@ compare_d3.py의 KANG 추가 워밍업 12회(합계 14회)로는 auto 튜닝이 
 ### ATM 중간 결과 및 커널 최적화 연계 (2026-11-26)
 
 - 진행 중인 잡 `9880`–`9882`의 ATM 중간 스냅샷과 실행 스크립트(`contrib/slurm/bench/atm/`)는 [`results/atm_20261126_partial/README.md`](results/atm_20261126_partial/README.md)에 정리했다.
-- fp32 혼합정밀도 `atm_triple`의 `double` 누산·`cbrt(r0ab)`·전역 `G` 참조 병목은 후속 브랜치 `feat/atm-kernel-perf`에서 최적화한 뒤 최종 ATM 측정을 마무리한다.
+- fp32 혼합정밀도 `atm_triple`의 `double` 누산·`cbrt(r0ab)`·전역 `G` 참조 병목은 후속 브랜치 `feat/atm-kernel-perf` (PR #10, `4f19db3`)에서 해결하여 커널 속도를 1.52–2.74배 향상시켰다.
+
+### 최종 ATM 및 MACE 결합 벤치마크 완료 (2026-11-26)
+
+- **LAMMPS ATM 잡** (`d3only-atm2-sm89`, RTX 4090): `9909` (`slab_pe` k=1..16, 112,640원자 3,544.83 ms, 517 MiB), `9910` (`water85` k=1..8, 130,560원자 8,834.85 ms, 553 MiB), `9908` (`hea` k=1..8, 131,072원자 9,206.50 ms, 547 MiB) 모두 `0:0` 완료. `fp64`는 900 s 제한으로 `slab_pe` k=6, `water85` k=3, `hea` k=3에서 시간 초과.
+- **Python ATM 잡**: KANG-D3 (`9911`: `slab_pe` n16 3,656.84 ms, `water85` w8 9,122.62 ms, `hea` h8 9,467.74 ms, `rcut3` = 8/12/16/21.1670904 Å 포함) + 외부 비교군 (`9882`: LASP-D3, simple-dftd3) + `torch-dftd` n1 OOM (`9880`, 23,649 MiB).
+- **MACE-MPA-0 + KANG-D3 결합** (`sym-0.1.2-atm2-sm89`, RTX 4090, 300 K NVE): `9923` (`symonly`, `two`) + `9924` (`atm`, `slab_pe` k=1..8, `water85` k=1..4, `hea` k=1..4 모두 `exit 0`).
+- 요약 TSV 및 스크립트: `results/atm_20261126/`, `contrib/compare/summarize_atm.py`, `contrib/compare/summarize_mace.py`.

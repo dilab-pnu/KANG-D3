@@ -1,0 +1,51 @@
+D3(BJ)/PBE, cutoff 50.2021628 A, CN cutoff 21.1670904 A, ATM on, rcut3 21.1670904 A
+ cell   atoms implementation    ms/call   first_ms  setup_s  warm  GPU MiB  dE/atom (eV)  max dF (eV/A)  status
+   n1     440 kangd3_fp64        418.06     564.78    34.12    69      461      0.00e+00       0.00e+00  ok
+   n1     440 kangd3              44.33     172.65     2.46    45      435      1.19e-08       7.32e-08  ok
+   n1     440 lasp_d3           1872.29    1995.61     3.87     2      439      2.41e-06       2.55e-05  ok
+   n1     440 lasp_d3_fp64      5284.09    5415.71    10.70     2      575      1.26e-08       2.55e-05  ok
+   n1     440 simple_dftd3     20697.19   20765.12    41.48     2        0      2.91e-09       3.30e-09  ok
+   n2    1760 kangd3_fp64       1561.37    1728.50   115.21    69      547      0.00e+00       0.00e+00  ok
+   n2    1760 kangd3             170.21     317.82    13.09    69      485      5.44e-09       7.07e-08  ok
+   n2    1760 lasp_d3           5916.44    6040.18    11.96     2      439      4.37e-06       7.13e-06  ok
+   n2    1760 lasp_d3_fp64     19547.70   19680.51    39.23     2      575      1.26e-08       1.18e-08  ok
+   n2    1760 simple_dftd3     89199.43   88993.25   178.42     2        0      2.91e-09       3.30e-09  ok
+   n3    3960 kangd3_fp64       3488.95    3661.23   256.63    69      547      0.00e+00       0.00e+00  ok
+   n3    3960 kangd3             384.73     516.55    28.86    69      485      6.88e-09       7.27e-08  ok
+   n3    3960 lasp_d3          20009.20   20121.70    40.12     2      439      5.51e-06       8.45e-06  ok
+   n3    3960 lasp_d3_fp64     68770.47   68878.36   137.63     2      575      1.26e-08       1.18e-08  ok
+   n3       - simple_dftd3            -          -        -     -        0             -              -  FAIL: timeout 900 s
+   n4    7040 kangd3_fp64       6037.35    6201.06   453.31    69      549      0.00e+00       0.00e+00  ok
+   n4    7040 kangd3             665.63     794.87    51.00    69      485      8.31e-09       7.52e-08  ok
+   n4    7040 lasp_d3          49407.98   49546.41    98.95     2      439      5.60e-06       8.53e-06  ok
+   n4       - lasp_d3_fp64            -          -        -     -      575             -              -  FAIL: timeout 900 s
+   n4       - simple_dftd3            -          -        -     -        -             -              -  FAIL: skipped after failure
+   n6       - kangd3_fp64             -          -        -     -      555             -              -  FAIL: timeout 900 s
+   n6   15840 kangd3            1478.58    1614.02   112.24    69      487             -              -  ok
+   n6       - lasp_d3                 -          -        -     -      439             -              -  FAIL: timeout 900 s
+   n6       - lasp_d3_fp64            -          -        -     -        -             -              -  FAIL: skipped after failure
+   n6       - simple_dftd3            -          -        -     -        -             -              -  FAIL: skipped after failure
+   n8       - kangd3_fp64             -          -        -     -        -             -              -  FAIL: skipped after failure
+   n8   28160 kangd3            2574.02    2707.78   194.42    69      491             -              -  ok
+   n8       - lasp_d3                 -          -        -     -        -             -              -  FAIL: skipped after failure
+   n8       - lasp_d3_fp64            -          -        -     -        -             -              -  FAIL: skipped after failure
+   n8       - simple_dftd3            -          -        -     -        -             -              -  FAIL: skipped after failure
+  n12       - kangd3_fp64             -          -        -     -        -             -              -  FAIL: skipped after failure
+  n12   63360 kangd3            5410.34    5550.04   424.93    69      501             -              -  ok
+  n12       - lasp_d3                 -          -        -     -        -             -              -  FAIL: skipped after failure
+  n12       - lasp_d3_fp64            -          -        -     -        -             -              -  FAIL: skipped after failure
+  n12       - simple_dftd3            -          -        -     -        -             -              -  FAIL: skipped after failure
+  n16       - kangd3_fp64             -          -        -     -        -             -              -  FAIL: skipped after failure
+  n16  112640 kangd3            9524.87    9702.74   599.82    57      517             -              -  ok
+  n16       - lasp_d3                 -          -        -     -        -             -              -  FAIL: skipped after failure
+  n16       - lasp_d3_fp64            -          -        -     -        -             -              -  FAIL: skipped after failure
+  n16       - simple_dftd3            -          -        -     -        -             -              -  FAIL: skipped after failure
+
+ms/call: median wall time of one energy+forces evaluation from positions (after warm-up).
+first_ms: wall time from implementation construction through the first call (includes handle/graph setup).
+setup_s: total wall time from implementation construction through all warm-up calls.
+warm: total warm-up calls before timed repeats (KANG-D3 runs until d3.tuning finishes unless D3CMP_KANG_WARMUP is set).
+symx_d3 / symx_d3_fp64: Symmetrix D3Correction reuses its neighbor graph on fixed positions; graph build cost is in first_ms.
+CPU codes use OMP_NUM_THREADS=6 threads.
+GPU MiB: peak nvidia-smi memory.used minus the idle value (all processes on the GPU).
+dE, dF: against kangd3 in fp64.

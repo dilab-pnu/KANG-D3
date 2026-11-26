@@ -1,0 +1,16 @@
+struct	mode	k	exit	peak_mib	elapsed_s
+slab_pe	two	1	0	940	7.48
+slab_pe	atm	1	0	978	14.34
+slab_pe	atm	2	0	1174	30.96
+slab_pe	atm	3	0	1374	60.35
+slab_pe	atm	4	0	1660	100.77
+slab_pe	atm	6	0	2290	211.98
+slab_pe	atm	8	0	3148	368.74
+water85	atm	1	0	940	17.47
+water85	atm	2	0	1232	61.77
+water85	atm	3	0	1714	188.42
+water85	atm	4	0	2504	426.83
+hea	atm	1	0	1042	19.49
+hea	atm	2	0	1320	66.86
+hea	atm	3	0	1774	199.00
+hea	atm	4	0	2518	456.04

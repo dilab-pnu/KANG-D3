@@ -1,0 +1,4 @@
+name, driver_version, memory.used [MiB]
+NVIDIA GeForce RTX 4090, 580.105.08, 1 MiB
+GPU 0: NVIDIA GeForce RTX 4090 (UUID: GPU-5803f58a-8fea-0ee3-e9fa-0a0feb87d859)
+CUDA_VISIBLE_DEVICES=0
