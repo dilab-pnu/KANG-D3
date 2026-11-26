@@ -101,7 +101,7 @@ static void run(const CellGrid &g, const TypePars &tp, const Damping &dmp, doubl
     v.c6ref = tp.c6ref.data(); v.cnref = tp.cnref.data(); v.mxc = tp.mxc.data();
     // ATM (three-body) term: KANGD3_TEST_ATM = squared cutoff in Bohr^2 (must not exceed cnthr)
     if (const char *e = std::getenv("KANGD3_TEST_ATM")) {
-        v.atm = 1; v.rthr3 = static_cast<R>(std::atof(e)); v.s9 = static_cast<R>(1.0); v.r0ab = h.r0ab.data();
+        v.atm = 1; v.rthr3 = static_cast<R>(std::atof(e)); v.s9 = static_cast<R>(1.0); v.r0ab = h.r0ab.data(); v.r0c = h.r0c.data();
         if (std::atof(e) > cnthr) { std::fprintf(stderr, "KANGD3_TEST_ATM must not exceed cnthr\n"); std::exit(1); }
     }
     v.cn = cn.data(); v.p = p.data(); v.dp = dp.data(); v.G = G.data(); v.dc6i = dc6i.data();

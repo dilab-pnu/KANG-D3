@@ -83,7 +83,7 @@ template <typename R>
 struct DevState {
     HostArrays<R> host;
     DevBuf<Pos4<R>> pos;
-    DevBuf<R> offd_cn, offd_vdw, rcov, pairpar, cn, p, dp, G, dc6i, r0ab;
+    DevBuf<R> offd_cn, offd_vdw, rcov, pairpar, cn, p, dp, G, dc6i, r0ab, r0c;
     DevBuf<AtmNb<R>> atm_list;    // pass 3b: neighbor lists of the resident blocks
     std::vector<R> h_cn, h_p, h_dp, h_G, h_dc6i;      // host path work arrays
     bool types_uploaded = false;
@@ -92,7 +92,7 @@ struct DevState {
     void release() {
         dev_offsets_gen = -1;
         pos.release(); offd_cn.release(); offd_vdw.release(); rcov.release(); pairpar.release();
-        cn.release(); p.release(); dp.release(); G.release(); dc6i.release(); r0ab.release(); atm_list.release();
+        cn.release(); p.release(); dp.release(); G.release(); dc6i.release(); r0ab.release(); r0c.release(); atm_list.release();
     }
 };
 
@@ -704,7 +704,7 @@ class Engine {
             v.cell_start = grid.cell_start.data();
             v.offk_cn = grid.offk_cn.data(); v.offd_cn = st.host.offd_cn.data();
             v.offk_vdw = grid.offk_vdw.data(); v.offd_vdw = st.host.offd_vdw.data();
-            v.rcov = st.host.rcov.data(); v.pairpar = st.host.pairpar.data(); v.r0ab = st.host.r0ab.data();
+            v.rcov = st.host.rcov.data(); v.pairpar = st.host.pairpar.data(); v.r0ab = st.host.r0ab.data(); v.r0c = st.host.r0c.data();
             v.c6ref = tp.c6ref.data(); v.cnref = tp.cnref.data(); v.mxc = tp.mxc.data();
             v.cn = st.h_cn.data(); v.p = st.h_p.data(); v.dp = st.h_dp.data(); v.G = st.h_G.data();
             v.dc6i = st.h_dc6i.data(); v.f = f_host.data(); v.ev = need_ev ? ev_host.data() : nullptr;
@@ -748,6 +748,7 @@ class Engine {
             st.rcov.upload(st.host.rcov, e);
             st.pairpar.upload(st.host.pairpar, e);
             st.r0ab.upload(st.host.r0ab, e);
+            st.r0c.upload(st.host.r0c, e);
             mxc.upload(tp.mxc, e);
             c6ref.upload(tp.c6ref, e);
             cnref.upload(tp.cnref, e);
@@ -776,7 +777,7 @@ class Engine {
 
         v.pos = st.pos.p; v.cxyz = cxyz.p; v.cell_start = cell_start.p;
         v.offk_cn = offk_cn.p; v.offd_cn = st.offd_cn.p; v.offk_vdw = offk_vdw.p; v.offd_vdw = st.offd_vdw.p;
-        v.rcov = st.rcov.p; v.pairpar = st.pairpar.p; v.r0ab = st.r0ab.p;
+        v.rcov = st.rcov.p; v.pairpar = st.pairpar.p; v.r0ab = st.r0ab.p; v.r0c = st.r0c.p;
         v.c6ref = c6ref.p; v.cnref = cnref.p; v.mxc = mxc.p;
         v.cn = st.cn.p; v.p = st.p.p; v.dp = st.dp.p; v.G = st.G.p; v.dc6i = st.dc6i.p;
         v.f = f.p; v.ev = need_ev ? ev.p : nullptr;
