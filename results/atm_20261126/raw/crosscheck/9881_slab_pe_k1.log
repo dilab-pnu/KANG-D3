@@ -1,0 +1,171 @@
+LAMMPS (30 Sep 2026)
+OMP_NUM_THREADS environment is not set. Defaulting to 1 thread.
+  using 1 OpenMP thread(s) per MPI task
+# D3-only benchmark: replicate the test slab nx x ny x nz, then short NVE
+units         metal
+boundary      p p p
+variable      atomstyle index molecular
+atom_style    ${atomstyle}
+atom_style    molecular
+atom_modify   map yes
+newton        on
+read_data     ${data}
+read_data     /home/polar2251/1_KANG_D3/bench-atm-timing/examples/slab_pe.data
+Reading data file ...
+  orthogonal box = (0 0 0) to (11.45513 14.88065 160)
+  1 by 1 by 1 MPI processor grid
+  reading atoms ...
+  440 atoms
+Finding 1-2 1-3 1-4 neighbors ...
+  special bond factors lj:    0        0        0       
+  special bond factors coul:  0        0        0       
+     0 = max # of 1-2 neighbors
+     0 = max # of 1-3 neighbors
+     0 = max # of 1-4 neighbors
+     1 = max # of special neighbors
+  special bonds CPU = 0.006 seconds
+  read_data CPU = 0.007 seconds
+variable      nz index 1       # 1 for the slab; n x n x n for HEA and water
+replicate     ${nx} ${ny} ${nz}
+replicate     1 ${ny} ${nz}
+replicate     1 1 ${nz}
+replicate     1 1 1
+Replication is creating a 1x1x1 = 1 times larger system...
+  orthogonal box = (0 0 0) to (11.45513 14.88065 160)
+  1 by 1 by 1 MPI processor grid
+  440 atoms
+Finding 1-2 1-3 1-4 neighbors ...
+  special bond factors lj:    0        0        0       
+  special bond factors coul:  0        0        0       
+     0 = max # of 1-2 neighbors
+     0 = max # of 1-3 neighbors
+     0 = max # of 1-4 neighbors
+     1 = max # of special neighbors
+  special bonds CPU = 0.000 seconds
+  replicate CPU = 0.001 seconds
+# optional: set the box length along z (vacuum thickness study); lz = 0 keeps the data file box
+variable      zhi equal ${lz}-0.5
+variable      zhi equal 0-0.5
+if "${lz} > 0" then "change_box all z final -0.5 ${zhi} units box"
+pair_style    ${d3args}
+pair_style    d3/kang bj pbe cutoff 50.2021628 cn_cutoff 21.1670904 precision fp32 three_body yes rcut3 21.1670904
+pair d3/kang: cutoff 50.2022 A, CN cutoff 21.1671 A
+pair d3/kang: three-body (ATM) term on, cutoff 21.1671 A
+pair_coeff    * * ${elems}
+pair_coeff    * * Al C H
+neighbor      2.0 bin
+# LAMMPS' neighbour-list styles (dispersion/d3) need room for ~35k neighbours per atom at 50 A;
+# the default (2000) only matters for them: d3/kang and SevenNet d3 build their own lists.
+variable      neighone index 2000
+variable      neighpage equal 10*${neighone}
+variable      neighpage equal 10*70000
+neigh_modify  one ${neighone} page ${neighpage}
+neigh_modify  one 70000 page ${neighpage}
+neigh_modify  one 70000 page 700000
+neigh_modify  every 1 delay 0 check yes
+velocity      all create 300.0 4928459 mom yes rot no dist gaussian
+timestep      0.001
+thermo_style  custom step temp pe ke etotal press
+thermo        ${nsteps}
+thermo        20
+# static = 1: the atoms do not move (no integrator): every step computes the same structure, so
+# the time per call is stationary. With D3 alone (attraction only) an NVE run leaves the starting
+# structure within a fraction of a ps, and the cost of a cell list changes with it.
+variable      static index 0
+if "${static} == 0" then "fix 1 all nve"
+variable      warmup index 0
+run           ${warmup}
+run           60
+WARNING: No fixes with time integration, atoms won't move
+For more information see https://docs.lammps.org/err0028 (src/src/verlet.cpp:60)
+Neighbor list info ...
+  update: every = 1 steps, delay = 0 steps, check = yes
+  max neighbors/atom: 70000, page size: 700000
+  master list distance cutoff = 0
+  ghost atom cutoff = 0
+  binsize = 11.45513, bins = 1 2 14
+  1 neighbor lists, perpetual/occasional/extra = 1 0 0
+  (1) pair d3/kang, perpetual
+      attributes: full, newton on
+      pair build: full/bin
+      stencil: full/bin/3d
+      bin: standard
+WARNING: No pairwise cutoff or binsize set. Atom sorting therefore disabled. (src/src/atom.cpp:2486)
+WARNING: Communication cutoff is 0.0. No ghost atoms will be generated. Energies and forces may be wrong and atoms may get lost. (src/src/comm_brick.cpp:188)
+Per MPI rank memory allocation (min/avg/max) = 8.042 | 8.042 | 8.042 Mbytes
+   Step          Temp          PotEng         KinEng         TotEng         Press     
+         0   300           -50.502092      17.023561     -33.478531     -2082.917     
+        20   300           -50.502092      17.023561     -33.478531     -2082.917     
+        40   300           -50.502092      17.023561     -33.478531     -2082.917     
+        60   300           -50.502092      17.023561     -33.478531     -2082.917     
+Loop time of 2.91517 on 1 procs for 60 steps with 440 atoms
+
+Performance: 1.778 ns/day, 13.496 hours/ns, 20.582 timesteps/s, 9.056 katom-step/s
+99.9% CPU use with 1 MPI tasks x 1 OpenMP threads
+
+MPI task timing breakdown:
+Section |  min time  |  avg time  |  max time  |%varavg| %total
+---------------------------------------------------------------
+Pair    | 2.9151     | 2.9151     | 2.9151     |   0.0 |100.00
+Bond    | 1.292e-06  | 1.292e-06  | 1.292e-06  |   0.0 |  0.00
+Neigh   | 0          | 0          | 0          |   0.0 |  0.00
+Comm    | 1.0064e-05 | 1.0064e-05 | 1.0064e-05 |   0.0 |  0.00
+Output  | 1.6634e-05 | 1.6634e-05 | 1.6634e-05 |   0.0 |  0.00
+Modify  | 2.622e-06  | 2.622e-06  | 2.622e-06  |   0.0 |  0.00
+Other   |            | 4.629e-05  |            |       |  0.00
+
+Nlocal:            440 ave         440 max         440 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+Nghost:             55 ave          55 max          55 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+Neighs:              0 ave           0 max           0 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+FullNghs:            0 ave           0 max           0 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+
+Total # of neighbors = 0
+Ave neighs/atom = 0
+Ave special neighs/atom = 0
+Neighbor list builds = 0
+Dangerous builds = 0
+run           ${nsteps}
+run           20
+WARNING: No fixes with time integration, atoms won't move
+For more information see https://docs.lammps.org/err0028 (src/src/verlet.cpp:60)
+WARNING: Communication cutoff is 0.0. No ghost atoms will be generated. Energies and forces may be wrong and atoms may get lost. (src/src/comm_brick.cpp:188)
+Per MPI rank memory allocation (min/avg/max) = 8.042 | 8.042 | 8.042 Mbytes
+   Step          Temp          PotEng         KinEng         TotEng         Press     
+        60   300           -50.502092      17.023561     -33.478531     -2082.917     
+        80   300           -50.502092      17.023561     -33.478531     -2082.917     
+Loop time of 0.856389 on 1 procs for 20 steps with 440 atoms
+
+Performance: 2.018 ns/day, 11.894 hours/ns, 23.354 timesteps/s, 10.276 katom-step/s
+99.9% CPU use with 1 MPI tasks x 1 OpenMP threads
+
+MPI task timing breakdown:
+Section |  min time  |  avg time  |  max time  |%varavg| %total
+---------------------------------------------------------------
+Pair    | 0.85637    | 0.85637    | 0.85637    |   0.0 |100.00
+Bond    | 3.74e-07   | 3.74e-07   | 3.74e-07   |   0.0 |  0.00
+Neigh   | 0          | 0          | 0          |   0.0 |  0.00
+Comm    | 3.078e-06  | 3.078e-06  | 3.078e-06  |   0.0 |  0.00
+Output  | 4.192e-06  | 4.192e-06  | 4.192e-06  |   0.0 |  0.00
+Modify  | 7.46e-07   | 7.46e-07   | 7.46e-07   |   0.0 |  0.00
+Other   |            | 1.48e-05   |            |       |  0.00
+
+Nlocal:            440 ave         440 max         440 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+Nghost:             55 ave          55 max          55 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+Neighs:              0 ave           0 max           0 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+FullNghs:            0 ave           0 max           0 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+
+Total # of neighbors = 0
+Ave neighs/atom = 0
+Ave special neighs/atom = 0
+Neighbor list builds = 0
+Dangerous builds = 0
+pair d3/kang: kernel auto, 440 atoms: cell 10.58 A 43.139 ms (512 thr/atom), cell 8.466 A 48.169 ms (256 thr/atom), cell 5.291 A 64.627 ms (512 thr/atom) -> cell 10.58 A, 512 thr/atom; prune off 42.878 ms, on 42.783 ms -> on
+Total wall time: 0:00:04

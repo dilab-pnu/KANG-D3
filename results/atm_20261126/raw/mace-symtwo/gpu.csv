@@ -1,0 +1,5 @@
+name, driver_version, memory.used [MiB]
+NVIDIA GeForce RTX 4090, 580.105.08, 1 MiB
+GPU 0: NVIDIA GeForce RTX 4090 (UUID: GPU-0da835cd-ea96-4d84-c9ac-1069812fbbb1)
+lmp=/home/polar2251/lammps/builds/sym-0.1.2-atm-sm89/lammps-install/bin/lmp
+model=/home/polar2251/lammps/models/mace-mpa-0-medium.json

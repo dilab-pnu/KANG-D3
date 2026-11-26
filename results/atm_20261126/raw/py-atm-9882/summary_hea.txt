@@ -1,0 +1,41 @@
+D3(BJ)/PBE, cutoff 50.2021628 A, CN cutoff 21.1670904 A, ATM on, rcut3 21.1670904 A
+ cell   atoms implementation    ms/call   first_ms  setup_s  warm  GPU MiB  dE/atom (eV)  max dF (eV/A)  status
+   h1     256 kangd3_fp64        427.71     561.06    21.97    49      443      0.00e+00       0.00e+00  ok
+   h1     256 kangd3              48.55     171.09     1.78    33      425      7.74e-09       9.93e-08  ok
+   h1     256 lasp_d3           2875.89    3001.63     5.88     2      439      2.29e-08       2.68e-06  ok
+   h1     256 lasp_d3_fp64      7170.80    7299.53    14.47     2      575      9.77e-08       6.40e-07  ok
+   h1     256 simple_dftd3     20984.13   21020.16    42.02     2        0      1.06e-08       1.26e-08  ok
+   h2    2048 kangd3_fp64       3361.43    3537.22   251.43    69      581      0.00e+00       0.00e+00  ok
+   h2    2048 kangd3             357.40     488.58    26.89    69      505      7.74e-09       9.68e-08  ok
+   h2    2048 lasp_d3          12224.24   12346.07    24.57     2      439      1.63e-04       3.73e-05  ok
+   h2    2048 lasp_d3_fp64     41952.72   42062.37    84.03     2      575      9.77e-08       1.52e-08  ok
+   h2       - simple_dftd3            -          -        -     -        0             -              -  FAIL: timeout 900 s
+   h3       - kangd3_fp64             -          -        -     -      583             -              -  FAIL: timeout 900 s
+   h3    6912 kangd3            1178.64    1309.82    90.99    69      507             -              -  ok
+   h3    6912 lasp_d3         115789.25  115889.25   231.66     2      439             -              -  ok
+   h3       - lasp_d3_fp64            -          -        -     -      575             -              -  FAIL: timeout 900 s
+   h3       - simple_dftd3            -          -        -     -        -             -              -  FAIL: skipped after failure
+   h4       - kangd3_fp64             -          -        -     -        -             -              -  FAIL: skipped after failure
+   h4   16384 kangd3            2808.85    2940.57   212.08    69      509             -              -  ok
+   h4       - lasp_d3                 -          -        -     -      439             -              -  FAIL: timeout 900 s
+   h4       - lasp_d3_fp64            -          -        -     -        -             -              -  FAIL: skipped after failure
+   h4       - simple_dftd3            -          -        -     -        -             -              -  FAIL: skipped after failure
+   h6       - kangd3_fp64             -          -        -     -        -             -              -  FAIL: skipped after failure
+   h6   55296 kangd3            9444.11    9551.82   727.02    69      521             -              -  ok
+   h6       - lasp_d3                 -          -        -     -        -             -              -  FAIL: skipped after failure
+   h6       - lasp_d3_fp64            -          -        -     -        -             -              -  FAIL: skipped after failure
+   h6       - simple_dftd3            -          -        -     -        -             -              -  FAIL: skipped after failure
+   h8       - kangd3_fp64             -          -        -     -        -             -              -  FAIL: skipped after failure
+   h8       - kangd3                  -          -        -     -      547             -              -  FAIL: timeout 900 s
+   h8       - lasp_d3                 -          -        -     -        -             -              -  FAIL: skipped after failure
+   h8       - lasp_d3_fp64            -          -        -     -        -             -              -  FAIL: skipped after failure
+   h8       - simple_dftd3            -          -        -     -        -             -              -  FAIL: skipped after failure
+
+ms/call: median wall time of one energy+forces evaluation from positions (after warm-up).
+first_ms: wall time from implementation construction through the first call (includes handle/graph setup).
+setup_s: total wall time from implementation construction through all warm-up calls.
+warm: total warm-up calls before timed repeats (KANG-D3 runs until d3.tuning finishes unless D3CMP_KANG_WARMUP is set).
+symx_d3 / symx_d3_fp64: Symmetrix D3Correction reuses its neighbor graph on fixed positions; graph build cost is in first_ms.
+CPU codes use OMP_NUM_THREADS=6 threads.
+GPU MiB: peak nvidia-smi memory.used minus the idle value (all processes on the GPU).
+dE, dF: against kangd3 in fp64.

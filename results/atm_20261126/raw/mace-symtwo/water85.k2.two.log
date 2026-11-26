@@ -1,0 +1,235 @@
+LAMMPS (13 Nov 2026)
+KOKKOS mode with Kokkos version 5.2.1 is enabled
+  using double precision
+  using view layout = legacy
+  will use up to 1 GPU(s) per node
+  using 1 OpenMP thread(s) per MPI task
+package kokkos
+package kokkos newton on neigh half gpu/aware off
+units metal
+atom_style ${atomstyle}
+atom_style atomic
+atom_modify map yes
+read_data ${data}
+read_data /home/polar2251/1_KANG_D3/bench-atm-final/examples/water85.data
+Reading data file ...
+  orthogonal box = (0 0 0) to (13.662705 13.662705 13.662705)
+  1 by 1 by 1 MPI processor grid
+  reading atoms ...
+  255 atoms
+  read_data CPU = 0.005 seconds
+replicate ${nx} ${ny} ${nz}
+replicate 2 ${ny} ${nz}
+replicate 2 2 ${nz}
+replicate 2 2 2
+Replication is creating a 2x2x2 = 8 times larger system...
+  orthogonal box = (0 0 0) to (27.32541 27.32541 27.32541)
+  1 by 1 by 1 MPI processor grid
+  2040 atoms
+  replicate CPU = 0.002 seconds
+newton on
+include ${here}/pair_${pairfile}.in
+include /home/polar2251/1_KANG_D3/bench-atm-final/contrib/slurm/bench/pair_${pairfile}.in
+include /home/polar2251/1_KANG_D3/bench-atm-final/contrib/slurm/bench/pair_sym.in
+# Symmetrix-XL (MACE, float32) + D3
+pair_style    hybrid/overlay symmetrix/mace/float32/kk no_domain_decomposition streamed_edges direct profile capacity ${jit_arguments} ${d3args}
+pair_style    hybrid/overlay symmetrix/mace/float32/kk no_domain_decomposition streamed_edges direct profile capacity jit_device_artifact /tmp/sym-jit-9923/artifacts/6f220baa4a304fd95c1a61349921aa7d900494d6f855e43e0ca41fc92a603f45/factorized_cuda_module_gen11_src2c43ba08f109956aead7e4ab31df9cba612d90e063bbeb29cc66481c639ff047.cubin jit_device_blocks_per_compute_unit 8 ${d3args}
+pair_style    hybrid/overlay symmetrix/mace/float32/kk no_domain_decomposition streamed_edges direct profile capacity jit_device_artifact /tmp/sym-jit-9923/artifacts/6f220baa4a304fd95c1a61349921aa7d900494d6f855e43e0ca41fc92a603f45/factorized_cuda_module_gen11_src2c43ba08f109956aead7e4ab31df9cba612d90e063bbeb29cc66481c639ff047.cubin jit_device_blocks_per_compute_unit 8 d3/kang bj pbe cutoff 50.2021628 cn_cutoff 21.1670904
+pair d3/kang: cutoff 50.2022 A, CN cutoff 21.1671 A
+pair_coeff    * * symmetrix/mace/float32/kk ${model} ${elems}
+pair_coeff    * * symmetrix/mace/float32/kk /home/polar2251/lammps/models/mace-mpa-0-medium.json ${elems}
+pair_coeff    * * symmetrix/mace/float32/kk /home/polar2251/lammps/models/mace-mpa-0-medium.json O H
+Loading MACEKokkos model from '/home/polar2251/lammps/models/mace-mpa-0-medium.json' ... (h1_affine_mode m0_composite) success
+Symmetrix streamed_edges requested='direct' resolved='direct'
+Activated Execution JIT device artifact 'jit-r1-gen11-f32-6fdf3e63624a0e45'
+Symmetrix execution profile='capacity'
+  mapping LAMMPS type 1 (O) to MACEKokkos type 7
+  mapping LAMMPS type 2 (H) to MACEKokkos type 0
+pair_coeff    * * ${d3name} ${elems}
+pair_coeff    * * d3/kang ${elems}
+pair_coeff    * * d3/kang O H
+neighbor 2.0 bin
+neigh_modify every 1 delay 0 check yes
+comm_modify cutoff 14.0
+velocity all create 300 4321 mom yes rot no dist gaussian
+fix int all nve
+timestep 0.001
+thermo_style custom step temp pe ke etotal press
+thermo_modify norm no format float %.12g
+thermo 50
+run 60
+
+CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE
+
+Your simulation uses code contributions which should be cited:
+
+- KOKKOS package: https://doi.org/10.1145/3731599.3767498
+
+@inproceedings{Johansson25,
+ author = {A. Johansson and E. Weinberg and C. Trott and M. McCarthy and S. Moore},
+ title = {{LAMMPS-KOKKOS}: {P}erformance Portable Molecular Dynamics Across Exascale Architectures},
+ year = 2025,
+ booktitle = {Proceedings of the SC '25 Workshops of the International Conference for High Performance Computing,
+  Networking, Storage and Analysis},
+ pages = {1217--1232},
+}
+
+CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE-CITE
+
+Neighbor list info ...
+  update: every = 1 steps, delay = 0 steps, check = yes
+  max neighbors/atom: 2000, page size: 100000
+  master list distance cutoff = 8
+  ghost atom cutoff = 14
+  binsize = 8, bins = 4 4 4
+  2 neighbor lists, perpetual/occasional/extra = 2 0 0
+  (1) pair symmetrix/mace/float32/kk, perpetual
+      attributes: full, newton on, kokkos_device
+      pair build: full/bin/kk/device
+      stencil: full/bin/3d
+      bin: kk/device
+  (2) pair d3/kang, perpetual, copy from (1)
+      attributes: full, newton on
+      pair build: copy/kk/device
+      stencil: none
+      bin: none
+Per MPI rank memory allocation (min/avg/max) = 6.034 | 6.034 | 6.034 Mbytes
+   Step          Temp          PotEng         KinEng         TotEng         Press     
+         0  300 -10116.3432502 79.0684306965 -10037.2748195 -2685.91256415
+        50  159.1339885 -10078.1470882 41.9415824706 -10036.2055058 -2978.40423548
+        60  153.691961855 -10076.7434294 40.5072741153 -10036.2361553 -2444.62174943
+Loop time of 0.649713 on 1 procs for 60 steps with 2040 atoms
+
+Performance: 7.979 ns/day, 3.008 hours/ns, 92.348 timesteps/s, 188.391 katom-step/s
+90.7% CPU use with 1 MPI tasks x 1 OpenMP threads
+
+MPI task timing breakdown:
+Section |  min time  |  avg time  |  max time  |%varavg| %total
+---------------------------------------------------------------
+Pair    | 0.64138    | 0.64138    | 0.64138    |   0.0 | 98.72
+Neigh   | 0          | 0          | 0          |   0.0 |  0.00
+Comm    | 0.0010937  | 0.0010937  | 0.0010937  |   0.0 |  0.17
+Output  | 0.00020497 | 0.00020497 | 0.00020497 |   0.0 |  0.03
+Modify  | 0.005527   | 0.005527   | 0.005527   |   0.0 |  0.85
+Other   |            | 0.001503   |            |       |  0.23
+
+Nlocal:           2040 ave        2040 max        2040 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+Nghost:          14936 ave       14936 max       14936 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+Neighs:              0 ave           0 max           0 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+FullNghs:       436064 ave      436064 max      436064 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+
+Total # of neighbors = 436064
+Ave neighs/atom = 213.75686
+Neighbor list builds = 0
+Dangerous builds = 0
+run 100
+Per MPI rank memory allocation (min/avg/max) = 6.031 | 6.031 | 6.031 Mbytes
+   Step          Temp          PotEng         KinEng         TotEng         Press     
+        60  153.691961855 -10076.7434412 40.5072741153 -10036.2361671 -2444.62158863
+       100  147.510069204 -10075.0899698 38.8779656131 -10036.2120042 -2834.66563483
+       150  154.248316485 -10076.8702768 40.65390774 -10036.2163691 -3822.74260908
+       160  156.75725594 -10077.5219885 41.3151674249 -10036.206821 -3543.5699822
+Loop time of 1.05378 on 1 procs for 100 steps with 2040 atoms
+
+Performance: 8.199 ns/day, 2.927 hours/ns, 94.897 timesteps/s, 193.589 katom-step/s
+90.3% CPU use with 1 MPI tasks x 1 OpenMP threads
+
+MPI task timing breakdown:
+Section |  min time  |  avg time  |  max time  |%varavg| %total
+---------------------------------------------------------------
+Pair    | 1.0363     | 1.0363     | 1.0363     |   0.0 | 98.34
+Neigh   | 0.0035253  | 0.0035253  | 0.0035253  |   0.0 |  0.33
+Comm    | 0.0026868  | 0.0026868  | 0.0026868  |   0.0 |  0.25
+Output  | 0.00031077 | 0.00031077 | 0.00031077 |   0.0 |  0.03
+Modify  | 0.0086325  | 0.0086325  | 0.0086325  |   0.0 |  0.82
+Other   |            | 0.002288   |            |       |  0.22
+
+Nlocal:           2040 ave        2040 max        2040 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+Nghost:          14858 ave       14858 max       14858 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+Neighs:              0 ave           0 max           0 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+FullNghs:       435510 ave      435510 max      435510 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+
+Total # of neighbors = 435510
+Ave neighs/atom = 213.48529
+Neighbor list builds = 2
+Dangerous builds = 0
+run 100
+Per MPI rank memory allocation (min/avg/max) = 6.029 | 6.029 | 6.029 Mbytes
+   Step          Temp          PotEng         KinEng         TotEng         Press     
+       160  156.75725594 -10077.5219849 41.3151674249 -10036.2068175 -3543.56887504
+       200  154.922314689 -10077.0254946 40.8315476743 -10036.1939469 -3740.44293793
+       250  148.711249273 -10075.3416576 39.1945503566 -10036.1471072 -2052.62786794
+       260  154.856604661 -10077.007783 40.8142290451 -10036.1935539 -2572.92308506
+Loop time of 1.03436 on 1 procs for 100 steps with 2040 atoms
+
+Performance: 8.353 ns/day, 2.873 hours/ns, 96.678 timesteps/s, 197.224 katom-step/s
+90.2% CPU use with 1 MPI tasks x 1 OpenMP threads
+
+MPI task timing breakdown:
+Section |  min time  |  avg time  |  max time  |%varavg| %total
+---------------------------------------------------------------
+Pair    | 1.0193     | 1.0193     | 1.0193     |   0.0 | 98.55
+Neigh   | 0.0017631  | 0.0017631  | 0.0017631  |   0.0 |  0.17
+Comm    | 0.0021613  | 0.0021613  | 0.0021613  |   0.0 |  0.21
+Output  | 0.00030469 | 0.00030469 | 0.00030469 |   0.0 |  0.03
+Modify  | 0.0085502  | 0.0085502  | 0.0085502  |   0.0 |  0.83
+Other   |            | 0.002248   |            |       |  0.22
+
+Nlocal:           2040 ave        2040 max        2040 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+Nghost:          14814 ave       14814 max       14814 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+Neighs:              0 ave           0 max           0 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+FullNghs:       435166 ave      435166 max      435166 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+
+Total # of neighbors = 435166
+Ave neighs/atom = 213.31667
+Neighbor list builds = 1
+Dangerous builds = 0
+run 100
+Per MPI rank memory allocation (min/avg/max) = 6.028 | 6.028 | 6.028 Mbytes
+   Step          Temp          PotEng         KinEng         TotEng         Press     
+       260  154.856604661 -10077.0077783 40.8142290451 -10036.1935492 -2572.92335704
+       300  155.238493759 -10077.0940663 40.9148802841 -10036.179186 -2456.12225438
+       350  156.208768767 -10077.3501003 41.170607358 -10036.1794929 -2940.68429097
+       360  154.800691579 -10076.930746 40.799492513 -10036.1312535 -2926.21484077
+Loop time of 1.03591 on 1 procs for 100 steps with 2040 atoms
+
+Performance: 8.340 ns/day, 2.878 hours/ns, 96.533 timesteps/s, 196.928 katom-step/s
+90.1% CPU use with 1 MPI tasks x 1 OpenMP threads
+
+MPI task timing breakdown:
+Section |  min time  |  avg time  |  max time  |%varavg| %total
+---------------------------------------------------------------
+Pair    | 1.0186     | 1.0186     | 1.0186     |   0.0 | 98.33
+Neigh   | 0.003523   | 0.003523   | 0.003523   |   0.0 |  0.34
+Comm    | 0.0026644  | 0.0026644  | 0.0026644  |   0.0 |  0.26
+Output  | 0.00031039 | 0.00031039 | 0.00031039 |   0.0 |  0.03
+Modify  | 0.0085405  | 0.0085405  | 0.0085405  |   0.0 |  0.82
+Other   |            | 0.002297   |            |       |  0.22
+
+Nlocal:           2040 ave        2040 max        2040 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+Nghost:          14846 ave       14846 max       14846 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+Neighs:              0 ave           0 max           0 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+FullNghs:       435084 ave      435084 max      435084 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+
+Total # of neighbors = 435084
+Ave neighs/atom = 213.27647
+Neighbor list builds = 2
+Dangerous builds = 0
+pair d3/kang: kernel auto, 2040 atoms: cell 10.58 A 2.0983 ms (256 thr/atom), cell 8.466 A 2.0398 ms (32 thr/atom), cell 5.291 A 1.9018 ms (32 thr/atom) -> cell 5.291 A, 32 thr/atom; prune off 1.8657 ms, on 1.8994 ms -> on
+Total wall time: 0:00:09
