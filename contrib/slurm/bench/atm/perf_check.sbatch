@@ -45,12 +45,19 @@ echo "=== python/tests/test_kangd3.py gpu ==="
 python3 python/tests/test_kangd3.py gpu | tee "$out/test_kangd3_gpu.txt"
 
 echo "=== compare_d3.py ==="
+cmp_sizes="${CMP_SIZES:-n1,n2,n3,n4,w1,h1}"
+cmp_sizes="${cmp_sizes//:/,}"
 python3 contrib/compare/compare_d3.py \
   --impl kangd3,kangd3_fp64 \
-  --sizes "${CMP_SIZES:-n1,n2,n3,n4,w1,h1}" \
+  --sizes "$cmp_sizes" \
   --cutoff 50.2021628 --cn-cutoff 21.1670904 \
   --repeat "${CMP_REPEAT:-5}" --timeout 600 \
   --out "$out/compare_d3.txt"
+
+if [ "${RUN_CPU:-1}" = "1" ]; then
+  echo "=== CPU tests (run_tests.py + test_atm.py) ==="
+  (cd test && python3 run_tests.py | tee "$out/run_tests.txt" && python3 test_atm.py | tee "$out/test_atm_cpu.txt")
+fi
 
 echo "=== fp64 energy & force check vs baseline ($base_so) ==="
 python3 - "$base_so" "$KANGD3_LIB" "$PWD/contrib/compare/compare_d3.py" <<'PY' | tee "$out/fp64_vs_base.txt"

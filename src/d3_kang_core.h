@@ -829,8 +829,8 @@ KANGD3_FN int atm_gather(const View<R> &v, int i, int o0, int ostride, AtmNb<R> 
 
 /* One triple (i, A, B) seen from atom i; pa = the p weights of atom A.j. Adds to acc (ATM_NACC)
    and returns false when A and B are farther apart than the cutoff. */
-template <typename R>
-KANGD3_FN bool atm_triple(const View<R> &v, int ti, const AtmNb<R> &A, const AtmNb<R> &B, const R *pa, double *acc) {
+template <typename R, typename Acc = R>
+KANGD3_FN bool atm_triple(const View<R> &v, int ti, const AtmNb<R> &A, const AtmNb<R> &B, const R *pa, Acc *acc) {
     const R ex = B.x - A.x, ey = B.y - A.y, ez = B.z - A.z;
     const R c2 = ex * ex + ey * ey + ez * ez;
     if (c2 > v.rthr3) return false;
@@ -845,20 +845,21 @@ KANGD3_FN bool atm_triple(const View<R> &v, int ti, const AtmNb<R> &A, const Atm
     const R c9 = static_cast<R>(ATM_SIGN) * v.s9 * d3_sqrt(A.c6 * B.c6 * c6jk);
     R E, Ea, Eb, Ec;
     atm_triple_term<R>(a2, b2, c2, r0prod, c9, E, Ea, Eb, Ec);
-    const double third = 1.0 / 3.0;
-    acc[0] += E * third;
+    const R third = static_cast<R>(1.0 / 3.0);
+    const R two = static_cast<R>(2.0);
+    acc[0] += static_cast<Acc>(E * third);
     // dc6i = -dE/dCN_i;  dE/dCN_i = E/2 * (dC6_ij/C6_ij + dC6_ik/C6_ik)
-    if (A.c6 > 0 && B.c6 > 0) acc[1] -= 0.5 * E * (A.dc6 / A.c6 + B.dc6 / B.c6);
-    acc[2] += 2.0 * (Ea * A.x + Eb * B.x);
-    acc[3] += 2.0 * (Ea * A.y + Eb * B.y);
-    acc[4] += 2.0 * (Ea * A.z + Eb * B.z);
-    const R sa = static_cast<R>(-2.0 * third) * Ea, sb = static_cast<R>(-2.0 * third) * Eb, sc = static_cast<R>(-2.0 * third) * Ec;
-    acc[5] += sa * A.x * A.x + sb * B.x * B.x + sc * ex * ex;
-    acc[6] += sa * A.y * A.y + sb * B.y * B.y + sc * ey * ey;
-    acc[7] += sa * A.z * A.z + sb * B.z * B.z + sc * ez * ez;
-    acc[8] += sa * A.x * A.y + sb * B.x * B.y + sc * ex * ey;
-    acc[9] += sa * A.x * A.z + sb * B.x * B.z + sc * ex * ez;
-    acc[10] += sa * A.y * A.z + sb * B.y * B.z + sc * ey * ez;
+    if (A.c6 > 0 && B.c6 > 0) acc[1] -= static_cast<Acc>(static_cast<R>(0.5) * E * (A.dc6 / A.c6 + B.dc6 / B.c6));
+    acc[2] += static_cast<Acc>(two * (Ea * A.x + Eb * B.x));
+    acc[3] += static_cast<Acc>(two * (Ea * A.y + Eb * B.y));
+    acc[4] += static_cast<Acc>(two * (Ea * A.z + Eb * B.z));
+    const R sa = static_cast<R>(-2.0 / 3.0) * Ea, sb = static_cast<R>(-2.0 / 3.0) * Eb, sc = static_cast<R>(-2.0 / 3.0) * Ec;
+    acc[5] += static_cast<Acc>(sa * A.x * A.x + sb * B.x * B.x + sc * ex * ex);
+    acc[6] += static_cast<Acc>(sa * A.y * A.y + sb * B.y * B.y + sc * ey * ey);
+    acc[7] += static_cast<Acc>(sa * A.z * A.z + sb * B.z * B.z + sc * ez * ez);
+    acc[8] += static_cast<Acc>(sa * A.x * A.y + sb * B.x * B.y + sc * ex * ey);
+    acc[9] += static_cast<Acc>(sa * A.x * A.z + sb * B.x * B.z + sc * ex * ez);
+    acc[10] += static_cast<Acc>(sa * A.y * A.z + sb * B.y * B.z + sc * ey * ez);
     return true;
 }
 
@@ -882,7 +883,7 @@ inline void atom_atm(const View<R> &v, int i) {
     double acc[ATM_NACC] = {0};
     const int n = static_cast<int>(nb.size());
     for (int a = 0; a < n; a++)
-        for (int b = a + 1; b < n; b++) atm_triple<R>(v, ti, nb[a], nb[b], v.p + nb[a].j * MAXC, acc);
+        for (int b = a + 1; b < n; b++) atm_triple<R, double>(v, ti, nb[a], nb[b], v.p + nb[a].j * MAXC, acc);
     atm_write(v, i, acc);
 }
 

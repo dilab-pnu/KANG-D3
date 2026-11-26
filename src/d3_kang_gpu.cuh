@@ -286,12 +286,15 @@ __global__ void __launch_bounds__(KANGD3_ATM_B) kangd3_kernel_atm(kangd3::View<R
             const int nt = min(KANGD3_ATM_T, n - b0);
             if (tid < nt) tile[tid] = list[b0 + tid];
             __syncthreads();
+            R part[kangd3::ATM_NACC];
+            for (int c = 0; c < kangd3::ATM_NACC; c++) part[c] = 0;
             for (int a = tid; a < b0 + nt; a += KANGD3_ATM_B) {
                 const kangd3::AtmNb<R> A = list[a];
                 R pa[kangd3::MAXC];
                 for (int k = 0; k < kangd3::MAXC; k++) pa[k] = v.p[A.j * kangd3::MAXC + k];
-                for (int bb = max(a + 1 - b0, 0); bb < nt; bb++) kangd3::atm_triple<R>(v, ti, A, tile[bb], pa, acc);
+                for (int bb = max(a + 1 - b0, 0); bb < nt; bb++) kangd3::atm_triple<R, R>(v, ti, A, tile[bb], pa, part);
             }
+            for (int c = 0; c < kangd3::ATM_NACC; c++) acc[c] += part[c];
             __syncthreads();
         }
         kangd3_group_reduce<KANGD3_ATM_B, kangd3::ATM_NACC>(sh, acc, KANGD3_ATM_B);
