@@ -66,7 +66,7 @@ def load_library(path=None):
         lib.kangd3_set_atm.restype = ctypes.c_int
     lib.kangd3_set_elements.argtypes = [P, ctypes.c_int, ip]
     lib.kangd3_compute.argtypes = [P, ctypes.c_int, dp, ip, dp, dp, ip,
-                                   ctypes.POINTER(ctypes.c_double), dp, dp, _OptDP]
+                                   ctypes.POINTER(ctypes.c_double), _OptDP, _OptDP, _OptDP]
     lib.kangd3_threads_per_atom.argtypes = [P]
     if hasattr(lib, "kangd3_set_energy"):
         lib.kangd3_set_energy.argtypes = [P, ctypes.c_int]
