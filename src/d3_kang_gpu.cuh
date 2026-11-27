@@ -423,7 +423,7 @@ class Engine {
 
     /* threads per atom for the next call. fixed / thread (1) / block (128), or kernel auto:
        the calls after a change of the system size are used to time the candidates
-       occupancy_tpa/4 ... occupancy_tpa*4 (powers of two, 1..512), each for four calls in a row (the first
+       occupancy_tpa/4 ... occupancy_tpa (powers of two, 1..512), each for four calls in a row (the first
        of them is not counted; before that, 40 ms of GPU time only warm the GPU up); afterwards the
        fastest one is used. A new measurement starts when the number of atoms or of cell
        offsets changes by more than 10 %. */
@@ -461,7 +461,7 @@ class Engine {
             cand_ms.clear();
             const int base = occupancy_tpa(n);
             for (int t = 1; t <= KANGD3_MAX_TPA; t *= 2)
-                if (t * 4 >= base && t <= base * 4) cand.push_back(t);
+                if (t * 4 >= base && t <= base) cand.push_back(t);
             cand_ms.assign(cand.size(), 0.0f);
             trial = 0;
         }
