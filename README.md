@@ -131,12 +131,12 @@ Switch them off only for tests or benchmarks.
 
 | setting | candidates |
 |---|---|
-| threads per atom (and kernel variant) | GPU-filling value and ÷4 … ×4 (1 to 512) |
+| threads per atom (and kernel variant) | GPU-filling value and ÷4 … ×1 (1 to 512) |
 | cell width | 0.5, 0.4, 0.25 × `cn_cutoff` |
 | pruning of out-of-range cells | on, off |
 | measure again | time per call drifts by more than 15 % |
 
-- 4 calls per candidate, the first is not counted (about 45 calls in all)
+- 4 calls per candidate, the first is not counted (about 21 to 36 calls after warm-up)
 - Early calls use different thread counts; results differ in the last bits of fp32
 - Drift: moving average against its value after call 50, checked from call 500
 - `kernel block|thread` or `threads_per_atom` switches the tuning off
