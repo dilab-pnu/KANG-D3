@@ -353,6 +353,11 @@ class Engine {
     long gpu_threads = 0;
     int tuned_tpa = 0;            // kernel auto: value chosen by the measurement (0 = not yet)
     void reset_tuning() { tune_n = 0; }   // the next call measures the candidates again
+    void invalidate_device() {
+        sf.types_uploaded = sd.types_uploaded = false;
+        sf.dev_offsets_gen = sd.dev_offsets_gen = -1;
+        dev_offk_gen = -1;
+    }
     bool tuning() const { return tuning_now(); }
     std::string tune_log;         // kernel auto: candidates and their times
 

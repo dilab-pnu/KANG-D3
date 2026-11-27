@@ -89,9 +89,7 @@ int kangd3_set_options(kangd3_calc *c, int fp64, int kernel, int threads_per_ato
         g.cell_width_bohr = (cell_width > 0.0) ? cell_width / kangd3::AU_TO_ANG : -1.0;
         if (g.use_gpu != (use_gpu != 0)) {
             c->device_ready = false;
-            g.sf.types_uploaded = g.sd.types_uploaded = false;
-            g.sf.dev_offsets_gen = g.sd.dev_offsets_gen = -1;
-            g.dev_offk_gen = -1;
+            g.invalidate_device();
         }
         g.use_gpu = use_gpu != 0;
         g.reset_tuning();                     // new options: measure again
