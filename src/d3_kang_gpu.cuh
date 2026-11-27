@@ -86,6 +86,7 @@ struct DevState {
     DevBuf<R> offd_cn, offd_vdw, rcov, pairpar, cn, p, dp, G, dc6i, r0ab, r0c;
     DevBuf<AtmNb<R>> atm_list;    // pass 3b: neighbor lists of the resident blocks
     std::vector<R> h_cn, h_p, h_dp, h_G, h_dc6i;      // host path work arrays
+    bool host_types_ready = false;
     bool types_uploaded = false;
     long dev_offsets_gen = -1;    // generation of the offsets on the device (offd_cn, offd_vdw)
 
@@ -372,6 +373,7 @@ class Engine {
 
     bool set_damping(int damping, const std::string &functional) {
         dmp_set = kangd3::set_damping(damping, functional, dmp);
+        sf.host_types_ready = sd.host_types_ready = false;
         sf.types_uploaded = sd.types_uploaded = false;
         return dmp_set;
     }
@@ -380,6 +382,7 @@ class Engine {
     void set_elements(const std::vector<int> &Z) {
         load_type_pars(Z, tp);
         types_ready = true;
+        sf.host_types_ready = sd.host_types_ready = false;
         sf.types_uploaded = sd.types_uploaded = false;
     }
     bool ready() const { return types_ready && dmp_set; }
@@ -660,7 +663,10 @@ class Engine {
             grid.build(n, x, type0, lat, origin, periodic, rthr, cnthr, current_width());
         } while (width_duplicate());
         st.host.set_geometry(grid);
-        if (!st.types_uploaded) st.host.set_types(tp, dmp);
+        if (!st.host_types_ready) {
+            st.host.set_types(tp, dmp);
+            st.host_types_ready = true;
+        }
         auto t1 = clock::now();
 
         const size_t nn = static_cast<size_t>(n);
@@ -708,7 +714,6 @@ class Engine {
             v.c6ref = tp.c6ref.data(); v.cnref = tp.cnref.data(); v.mxc = tp.mxc.data();
             v.cn = st.h_cn.data(); v.p = st.h_p.data(); v.dp = st.h_dp.data(); v.G = st.h_G.data();
             v.dc6i = st.h_dc6i.data(); v.f = f_host.data(); v.ev = need_ev ? ev_host.data() : nullptr;
-            st.types_uploaded = true;
             auto t2 = clock::now();
             #pragma omp parallel for schedule(dynamic, 8)
             for (int i = 0; i < n; i++) atom_cn(v, i);

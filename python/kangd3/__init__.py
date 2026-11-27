@@ -47,6 +47,11 @@ def load_library(path=None):
     P = ctypes.c_void_p
     dp = np.ctypeslib.ndpointer(dtype=np.float64, flags="C_CONTIGUOUS")
     ip = np.ctypeslib.ndpointer(dtype=np.int32, flags="C_CONTIGUOUS")
+
+    class _OptDP:
+        @staticmethod
+        def from_param(obj):
+            return None if obj is None else dp.from_param(obj)
     lib.kangd3_new.restype = P
     lib.kangd3_free.argtypes = [P]
     lib.kangd3_error.restype = ctypes.c_char_p
@@ -61,7 +66,7 @@ def load_library(path=None):
         lib.kangd3_set_atm.restype = ctypes.c_int
     lib.kangd3_set_elements.argtypes = [P, ctypes.c_int, ip]
     lib.kangd3_compute.argtypes = [P, ctypes.c_int, dp, ip, dp, dp, ip,
-                                   ctypes.POINTER(ctypes.c_double), dp, dp, dp]
+                                   ctypes.POINTER(ctypes.c_double), dp, dp, _OptDP]
     lib.kangd3_threads_per_atom.argtypes = [P]
     if hasattr(lib, "kangd3_set_energy"):
         lib.kangd3_set_energy.argtypes = [P, ctypes.c_int]
@@ -130,7 +135,13 @@ class D3:
 
     def _types(self, numbers):
         numbers = np.asarray(numbers, dtype=np.int64)
+        if numbers.ndim != 1:
+            raise ValueError(f"numbers must be a 1D array of atomic numbers, got shape {numbers.shape}")
+        if len(numbers) == 0:
+            return np.empty(0, dtype=np.int32)
         elems = tuple(sorted(set(numbers.tolist())))
+        if elems[0] < 1 or elems[-1] > 94:
+            raise ValueError(f"atomic number outside 1..94 ({elems[0]}..{elems[-1]})")
         if elems != self._elements:
             self._check(self._lib.kangd3_set_elements(self._h, len(elems), np.asarray(elems, dtype=np.int32)))
             self._elements = elems
@@ -146,16 +157,35 @@ class D3:
         inside the box (the cell list assumes this); a missing cell for a fully non-periodic
         system becomes an orthogonal bounding box."""
         pos = np.asarray(positions, dtype=np.float64)
-        pbc = np.array([bool(p) for p in (pbc if np.ndim(pbc) else [pbc] * 3)])
-        lat = np.zeros((3, 3)) if cell is None else np.array(cell, dtype=np.float64).reshape(3, 3)
+        if pos.ndim != 2 or pos.shape[1] != 3:
+            raise ValueError(f"positions must have shape (n, 3), got {pos.shape}")
+        if not np.isfinite(pos).all():
+            raise ValueError("positions must contain only finite values")
+        pbc_arr = np.asarray(pbc)
+        if pbc_arr.ndim == 0:
+            pbc = np.array([bool(pbc_arr)] * 3, dtype=bool)
+        elif pbc_arr.shape == (3,):
+            pbc = np.array([bool(p) for p in pbc_arr], dtype=bool)
+        else:
+            raise ValueError(f"pbc must be a bool or sequence of length 3, got shape {pbc_arr.shape}")
+        if cell is None:
+            lat = np.zeros((3, 3), dtype=np.float64)
+        else:
+            lat = np.array(cell, dtype=np.float64)
+            if lat.shape != (3, 3):
+                raise ValueError(f"cell must have shape (3, 3), got {lat.shape}")
+            if not np.isfinite(lat).all():
+                raise ValueError("cell must contain only finite values")
         margin = 1.0
         if abs(np.linalg.det(lat)) < 1e-8:
             if pbc.any():
                 raise ValueError("a periodic system needs a cell with non-zero volume")
+            if len(pos) == 0:
+                return np.eye(3, dtype=np.float64), np.zeros(3, dtype=np.float64), pbc
             lo, hi = pos.min(axis=0) - margin, pos.max(axis=0) + margin
             return np.diag(hi - lo), lo, pbc
-        origin = np.zeros(3)
-        if not pbc.all():
+        origin = np.zeros(3, dtype=np.float64)
+        if not pbc.all() and len(pos) > 0:
             frac = np.linalg.solve(lat.T, pos.T).T
             for d in range(3):
                 if pbc[d]:
@@ -176,14 +206,20 @@ class D3:
         if getattr(self, "_energy_on", True) != want:
             self._check(self._lib.kangd3_set_energy(self._h, int(want)))
             self._energy_on = want
-        pos = np.ascontiguousarray(positions, dtype=np.float64).reshape(-1, 3)
+        pos_in = np.asarray(positions, dtype=np.float64)
+        if pos_in.ndim != 2 or pos_in.shape[1] != 3:
+            raise ValueError(f"positions must have shape (n, 3), got {pos_in.shape}")
+        pos = np.ascontiguousarray(pos_in, dtype=np.float64)
         n = len(pos)
-        types = self._types(numbers)
+        num_in = np.asarray(numbers)
+        if num_in.ndim != 1 or len(num_in) != n:
+            raise ValueError(f"numbers must have shape ({n},), got {num_in.shape}")
+        types = self._types(num_in)
         lat, origin, pbcv = self._box(pos, cell, pbc)
         e = ctypes.c_double(0.0)
         forces = np.zeros((n, 3))
         virial = np.zeros(6)
-        energies = np.zeros(n)
+        energies = np.zeros(n) if atom_energies else None
         self._check(self._lib.kangd3_compute(self._h, n, pos, types, np.ascontiguousarray(lat), np.ascontiguousarray(origin),
                                              pbcv.astype(np.int32), ctypes.byref(e), forces, virial, energies))
         out = {"energy": e.value, "forces": forces, "virial": virial}

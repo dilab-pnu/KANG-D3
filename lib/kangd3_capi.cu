@@ -87,7 +87,12 @@ int kangd3_set_options(kangd3_calc *c, int fp64, int kernel, int threads_per_ato
         g.kernel_mode = kernel;
         g.tpa_fixed = t;
         g.cell_width_bohr = (cell_width > 0.0) ? cell_width / kangd3::AU_TO_ANG : -1.0;
-        if (g.use_gpu != (use_gpu != 0)) c->device_ready = false;
+        if (g.use_gpu != (use_gpu != 0)) {
+            c->device_ready = false;
+            g.sf.types_uploaded = g.sd.types_uploaded = false;
+            g.sf.dev_offsets_gen = g.sd.dev_offsets_gen = -1;
+            g.dev_offk_gen = -1;
+        }
         g.use_gpu = use_gpu != 0;
         g.reset_tuning();                     // new options: measure again
     });
@@ -133,6 +138,14 @@ int kangd3_compute(kangd3_calc *c, int n, const double *positions, const int *ty
     return guarded(c, [&] {
         if (n < 0 || (n > 0 && (!positions || !types))) throw std::runtime_error("no atoms given");
         if (!lattice || !origin || !pbc) throw std::runtime_error("lattice, origin and pbc are required");
+        for (int d = 0; d < 3; d++) {
+            if (pbc[d] != 0 && pbc[d] != 1) throw std::runtime_error("pbc flags must be 0 or 1");
+            if (!std::isfinite(origin[d])) throw std::runtime_error("non-finite box origin");
+        }
+        for (int k = 0; k < 9; k++)
+            if (!std::isfinite(lattice[k])) throw std::runtime_error("non-finite lattice vector");
+        for (size_t k = 0; k < 3 * static_cast<size_t>(n); k++)
+            if (!std::isfinite(positions[k])) throw std::runtime_error("non-finite atom position");
         kangd3::Engine &g = c->eng;
         for (int s = 0; s < n; s++)
             if (types[s] < 0 || types[s] >= g.ntypes())

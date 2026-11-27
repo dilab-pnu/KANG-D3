@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -211,13 +212,22 @@ struct CellGrid {
                const double *lat_ang, const double *origin_ang, const int *periodic_in,
                double rthr, double cnthr, double cell_width) {
         n = natoms;
-        for (int d = 0; d < 3; d++) periodic[d] = periodic_in[d];
-        for (int k = 0; k < 9; k++) lat[k] = lat_ang[k] / AU_TO_ANG;
+        for (int d = 0; d < 3; d++) {
+            periodic[d] = periodic_in[d];
+            if (!std::isfinite(origin_ang[d])) throw std::runtime_error("non-finite box origin");
+        }
+        for (int k = 0; k < 9; k++) {
+            if (!std::isfinite(lat_ang[k])) throw std::runtime_error("non-finite lattice vector");
+            lat[k] = lat_ang[k] / AU_TO_ANG;
+        }
 
         const double *a = lat, *b = lat + 3, *c = lat + 6;
         double bc[3], ca[3], ab[3];
         cross(b, c, bc); cross(c, a, ca); cross(a, b, ab);
         const double vol = a[0] * bc[0] + a[1] * bc[1] + a[2] * bc[2];
+        const double nbc = norm(bc), nca = norm(ca), nab = norm(ab);
+        if (!std::isfinite(vol) || std::fabs(vol) <= 1.0e-12 || !(nbc > 0.0) || !(nca > 0.0) || !(nab > 0.0))
+            throw std::runtime_error("degenerate or non-finite lattice");
         // inverse lattice: frac_d = (x - origin) . inv[d]
         double inv[9];
         for (int k = 0; k < 3; k++) {
@@ -226,7 +236,7 @@ struct CellGrid {
             inv[6 + k] = ab[k] / vol;
         }
         // perpendicular heights of the box along each lattice direction
-        const double h[3] = {std::fabs(vol) / norm(bc), std::fabs(vol) / norm(ca), std::fabs(vol) / norm(ab)};
+        const double h[3] = {std::fabs(vol) / nbc, std::fabs(vol) / nca, std::fabs(vol) / nab};
 
         for (int d = 0; d < 3; d++) nc[d] = std::max(1, static_cast<int>(std::floor(h[d] / cell_width)));
         while (static_cast<double>(nc[0]) * nc[1] * nc[2] > 16.0e6) {      // keep the cell table small
@@ -253,6 +263,7 @@ struct CellGrid {
                 double s = 0.0;
                 for (int k = 0; k < 3; k++)
                     s += (x_ang[3 * static_cast<size_t>(i) + k] - origin_ang[k]) / AU_TO_ANG * inv[3 * d + k];
+                if (!std::isfinite(s)) throw std::runtime_error("non-finite atom coordinate");
                 if (periodic[d]) s -= std::floor(s);
                 const double sc = s * nc[d];
                 ci[d] = std::min(nc[d] - 1, std::max(0, static_cast<int>(std::floor(sc))));

@@ -6,7 +6,11 @@
 2. forces and stress against finite differences of the energy
 3. gpu only: fp32 vs fp64, and every threads_per_atom against fp64 (same results)
 """
+import ctypes
+import shutil
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -110,6 +114,53 @@ finally:
     d3._types = good_types
 report("out-of-range atom type is rejected", 0.0 if rejected else 1.0, 0.5)
 
+# per-atom energies optional vs omitted, plus Python/C-API input validation
+print(f"atom_energies & input validation ({device})")
+r_ae = d3.compute(numbers, pos, cell, pbc, atom_energies=True)
+report("atom_energies=False omits energies key", 0.0 if "energies" not in r else 1.0, 0.5)
+report("atom_energies=True sums to total energy", abs(r_ae["energies"].sum() - r_ae["energy"]) / abs(r_ae["energy"]), 1e-12)
+
+for label, fn in [
+    ("mismatched numbers length", lambda: d3.compute(numbers[:-1], pos, cell, pbc)),
+    ("bad positions shape", lambda: d3.compute(numbers[:1], np.array([0.0, 0.0, 0.0]), cell, pbc)),
+    ("bad pbc length", lambda: d3.compute(numbers, pos, cell, [True, False])),
+    ("bad cell shape", lambda: d3.compute(numbers, pos, np.zeros((2, 3)), True)),
+    ("non-finite position", lambda: d3.compute(numbers, np.where(np.arange(pos.size).reshape(pos.shape) == 0, np.nan, pos), cell, pbc)),
+]:
+    try:
+        fn()
+        bad_rejected = False
+    except ValueError:
+        bad_rejected = True
+    report(f"rejects {label}", 0.0 if bad_rejected else 1.0, 0.5)
+
+c_types = d3._types(numbers)
+c_pos = np.ascontiguousarray(pos, dtype=np.float64)
+c_orig = np.zeros(3, dtype=np.float64)
+c_pbc = np.array([1, 1, 1], dtype=np.int32)
+c_e = ctypes.c_double(0.0)
+c_f = np.zeros_like(c_pos)
+for label, lat_bad, pbc_bad in [
+    ("singular C lattice", np.zeros((3, 3), dtype=np.float64), c_pbc),
+    ("NaN C lattice", np.full((3, 3), np.nan, dtype=np.float64), c_pbc),
+    ("invalid C pbc flag", np.ascontiguousarray(cell, dtype=np.float64), np.array([2, 1, 1], dtype=np.int32)),
+]:
+    rc_bad = d3._lib.kangd3_compute(d3._h, len(c_pos), c_pos, c_types, lat_bad, c_orig, pbc_bad, ctypes.byref(c_e), c_f, None, None)
+    report(f"C API rejects {label}", 0.0 if rc_bad != 0 else 1.0, 0.5)
+
+bash_exe = shutil.which("bash")
+if bash_exe:
+    with tempfile.TemporaryDirectory() as td:
+        lmp_dir = Path(td) / "lammps"
+        (lmp_dir / "src").mkdir(parents=True)
+        (lmp_dir / "cmake").mkdir(parents=True)
+        (lmp_dir / "src" / "pair.h").write_text("// stub\n")
+        cm = lmp_dir / "cmake" / "CMakeLists.txt"
+        orig_cm = 'file(GLOB ALL_SOURCES "${LAMMPS_SOURCE_DIR}/*.cu")\n'
+        cm.write_text(orig_cm)
+        subprocess.run([bash_exe, str(HERE.parent.parent / "install.sh"), str(lmp_dir)], check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        report("install.sh detects /*.cu glob", 0.0 if cm.read_text() == orig_cm else 1.0, 0.5)
+
 # optional speed-ups: prune must not change anything, fast_math only the last digits
 print("prune / fast_math against the reference path, prune no + math strict (cutoffs 30 / 15 A)")
 for name, (numbers, pos, cell, pbc) in [("triclinic_small", struct_triclinic_small()),
@@ -131,6 +182,16 @@ for name, (numbers, pos, cell, pbc) in [("triclinic_small", struct_triclinic_sma
 
 if device == "gpu":
     numbers, pos, cell, pbc = struct_interface(True)
+    for prec in ("fp64", "fp32"):
+        d_sw = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision=prec, device="cpu")
+        r_cpu = d_sw.compute(numbers, pos, cell, pbc)
+        rc_sw = d_sw._lib.kangd3_set_options(d_sw._h, int(prec == "fp64"), 2, 0, 0.0, 1)
+        if rc_sw != 0:
+            raise RuntimeError(d_sw._lib.kangd3_error(d_sw._h).decode())
+        r_gpu = d_sw.compute(numbers, pos, cell, pbc)
+        tol_sw = 1e-12 if prec == "fp64" else 1e-5
+        report(f"CPU->GPU handle switch ({prec}): |dE|/|E|", abs(r_gpu["energy"] - r_cpu["energy"]) / abs(r_cpu["energy"]), tol_sw)
+        report(f"CPU->GPU handle switch ({prec}): max |dF|", np.abs(r_gpu["forces"] - r_cpu["forces"]).max(), tol_sw)
     ref = D3("bj", "pbe", precision="fp64", kernel="thread").compute(numbers, pos, cell, pbc)
     print("gpu: interface_ppp (1,002 atoms), default cutoffs, against fp64 one thread per atom")
     for tpa in (2, 8, 32, 128, 256, 512):
