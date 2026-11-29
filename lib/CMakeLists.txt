@@ -1,13 +1,39 @@
 # Standalone KANG-D3 library (libkangd3.so) for Python and other programs.
-#   cmake -S lib -B build-lib -D CMAKE_CUDA_ARCHITECTURES=89
+#   cmake -S lib -B build-lib             (auto-detects GPU via nvidia-smi, or pass -D CMAKE_CUDA_ARCHITECTURES=89)
 #   cmake --build build-lib -j
-# The library is also copied into python/kangd3/ so that the Python package finds it.
+# The library is also copied into python/kangd3/ when KANGD3_COPY_TO_PYTHON=ON.
 cmake_minimum_required(VERSION 3.18)
-project(kangd3 LANGUAGES CXX CUDA)
 
-if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
-  message(FATAL_ERROR "set -D CMAKE_CUDA_ARCHITECTURES=<arch> (e.g. 80, 86, 89, 90, 120)")
+if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES OR CMAKE_CUDA_ARCHITECTURES STREQUAL "")
+  if(DEFINED ENV{KANGD3_CUDA_ARCH} AND NOT "$ENV{KANGD3_CUDA_ARCH}" STREQUAL "")
+    string(REGEX REPLACE "^sm_?" "" _kangd3_arch "$ENV{KANGD3_CUDA_ARCH}")
+    set(CMAKE_CUDA_ARCHITECTURES "${_kangd3_arch}")
+  elseif(DEFINED ENV{CUDAARCHS} AND NOT "$ENV{CUDAARCHS}" STREQUAL "")
+    set(CMAKE_CUDA_ARCHITECTURES "$ENV{CUDAARCHS}")
+  else()
+    find_program(_KANGD3_NVIDIA_SMI nvidia-smi)
+    if(_KANGD3_NVIDIA_SMI)
+      execute_process(
+        COMMAND "${_KANGD3_NVIDIA_SMI}" --query-gpu=compute_cap --format=csv,noheader
+        OUTPUT_VARIABLE _KANGD3_CC
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET
+      )
+      if(_KANGD3_CC MATCHES "^([0-9]+)\\.([0-9]+)")
+        set(CMAKE_CUDA_ARCHITECTURES "${CMAKE_MATCH_1}${CMAKE_MATCH_2}")
+        message(STATUS "KANG-D3: auto-detected GPU architecture sm_${CMAKE_CUDA_ARCHITECTURES} via nvidia-smi")
+      endif()
+    endif()
+  endif()
 endif()
+if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES OR CMAKE_CUDA_ARCHITECTURES STREQUAL "")
+  message(FATAL_ERROR
+    "KANG-D3: could not auto-detect an NVIDIA GPU (no nvidia-smi). Pass "
+    "-D CMAKE_CUDA_ARCHITECTURES=<arch> or set CUDAARCHS=<arch> "
+    "(V100=70, T4/RTX20=75, A100=80, RTX30/A6000=86, RTX40/L40S=89, H100/H200=90, RTX50/Blackwell=120)")
+endif()
+
+project(kangd3 LANGUAGES CXX CUDA)
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
@@ -37,6 +63,9 @@ endif()
 set_target_properties(kangd3 PROPERTIES PUBLIC_HEADER kangd3.h)
 install(TARGETS kangd3 LIBRARY DESTINATION lib PUBLIC_HEADER DESTINATION include)
 
-add_custom_command(TARGET kangd3 POST_BUILD
-  COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:kangd3> ${CMAKE_CURRENT_SOURCE_DIR}/../python/kangd3/
-  COMMENT "copy libkangd3 into python/kangd3/")
+option(KANGD3_COPY_TO_PYTHON "copy libkangd3 into python/kangd3/" ON)
+if(KANGD3_COPY_TO_PYTHON)
+  add_custom_command(TARGET kangd3 POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:kangd3> ${CMAKE_CURRENT_SOURCE_DIR}/../python/kangd3/
+    COMMENT "copy libkangd3 into python/kangd3/")
+endif()
