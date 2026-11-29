@@ -1,9 +1,9 @@
 # KANG-D3
 
-**Kernel-Accelerated, N-linear GPU DFT-D3 for LAMMPS**
+**Kernel-Accelerated, N-linear GPU DFT-D3 for LAMMPS and Python**
 
 - **K**ernel-**A**ccelerated: 계산 전체가 전용 CUDA 커널에서 실행. 커널 변형과 원자당 스레드 수를 직접 재서 선택
-- **N**-linear **G**PU: 계산량과 GPU 메모리가 원자 수 N에 비례
+- **N**-linear **G**PU: 계산량과 2체 GPU 메모리가 원자 수 N에 비례
 
 [English README](README.md)
 
@@ -11,7 +11,16 @@
 
 - [동작 원리](#동작-원리)
 - [기능](#기능)
-- [요구 사항과 설치](#요구-사항과-설치)
+- [요구 사항](#요구-사항)
+- [설치 방법](#설치-방법)
+  - [Conda 환경 빠른 준비 (root 권한 불필요)](#conda-환경-빠른-준비-root-권한-불필요)
+  - [GPU 아키텍처 (`CMAKE_CUDA_ARCHITECTURES` / `CUDAARCHS`)](#gpu-아키텍처-cmake_cuda_architectures--cudaarchs)
+  - [1. Python & ASE (`pip`, 가장 간단한 설치)](#1-python--ase-pip-가장-간단한-설치)
+  - [2. LAMMPS 처음부터 빌드 (`d3/kang` 단독)](#2-lammps-처음부터-빌드-d3kang-단독)
+  - [3. MLIP와 함께 쓰는 LAMMPS (MACE / Symmetrix-XL / Kokkos ML-IAP / SevenNet)](#3-mlip와-함께-쓰는-lammps-mace--symmetrix-xl--kokkos-ml-iap--sevennet)
+  - [4. 독립 C 공유 라이브러리 (`libkangd3.so`) 직접 빌드](#4-독립-c-공유-라이브러리-libkangd3so-직접-빌드)
+  - [설치 확인](#설치-확인)
+  - [문제 해결](#문제-해결)
 - [사용법](#사용법)
 - [최적화](#최적화)
 - [정확도](#정확도)
@@ -38,7 +47,9 @@
    로 쓸 수 있다. 원자별 벡터 p와 G만 있으면 되어 쌍마다 C6 테이블이 필요 없고, 쌍마다 짧은 내적만
    남는다(쌍마다 지수 함수를 계산하지 않는다).
 4. GPU pass 3: 2체 에너지, 힘, virial, dE/dCN.
-5. GPU pass 4: C6의 배위수 의존성에서 나오는 힘과 virial.
+5. 선택 GPU 3체 패스(LAMMPS `three_body yes`, Python `atm=True`): shared memory 타일 기반
+   Axilrod-Teller-Muto (ATM) 삼체 분산과 배위수 연쇄 미분도 atomic 연산 없이 계산한다.
+6. GPU pass 4: C6의 배위수 의존성에서 나오는 힘과 virial.
 
 원자 하나를 GPU 스레드 1~512개가 맡아 이웃 셀을 나눠 처리하고 shared memory에서 정해진 순서로 합한다.
 순서가 있는 쌍을 양쪽 원자에서 각각 방문하므로 각 원자는 자기 결과만 쓴다. atomic 연산이 필요 없고,
@@ -46,39 +57,178 @@
 
 ## 기능
 
-- Damping: zero, Becke-Johnson, 수정 zero/BJ (Smith et al., J. Phys. Chem. Lett. 2016, 7, 2197)
-- Grimme의 [dftd3-lib](https://github.com/dftbplus/dftd3-lib)에서 만든 functional: zero, BJ는 전부, 수정 damping은 D3M 논문의 8개. **검증은 PBE만 했다.**
-- 에너지, 힘, virial(전체와 원자별), 원자별 에너지
-- 직교 및 삼사정계 상자, 주기/비주기, 컷오프보다 작은 상자
+- Damping: zero, Becke-Johnson, 수정 zero/BJ (Smith et al., *J. Phys. Chem. Lett.* 2016, 7, 2197)
+- Grimme의 [dftd3-lib](https://github.com/dftbplus/dftd3-lib)에서 만든 functional: zero, BJ는 전부, 수정 damping은 D3M 논문의 8개. **벤치마크는 PBE로 수행.**
+- 2체 에너지, 힘, virial(전체와 원자별), 원자별 에너지 및 힘만 계산 모드(Python `energy=False`)
+- 선택적 3체 Axilrod-Teller-Muto (ATM) 항(`three_body yes` / `atm=True`)
+- 직교 및 삼사정계 상자, 축별 주기/비주기 조합, 컷오프보다 작은 상자
 
-## 요구 사항과 설치
+## 요구 사항
 
-### 요구 사항
-
-| 요구 사항 | 호환 |
+| 항목 | 권장 / 테스트된 버전 |
 |---|---|
-| NVIDIA GPU | compute capability 8.0 이상 |
-| CUDA toolkit (`nvcc`) | 12.8, 13.0 |
-| C++17 컴파일러, CMake 3.18 이상 | GCC 12.1.1 |
-| CMake로 빌드한 LAMMPS, `units metal` | stable 2026-09-30 |
-| `ase` (선택, ASE calculator용) | |
+| 운영체제 | Linux (Windows는 WSL2 권장) |
+| NVIDIA GPU | compute capability 7.0 이상 (Volta 이후; RTX A6000 `86`, RTX 4090 `89`, RTX PRO 6000 Blackwell `120` 검증) |
+| CUDA Toolkit (`nvcc`) | 12.8 / 13.0 (11.8 이상 지원) |
+| C++17 컴파일러 · CMake | GCC 9 이상 (테스트: GCC 12.1.1), CMake 3.18 이상 |
+| Python (`kangd3` / ASE용) | Python 3.8 이상, `numpy >= 1.20` (`ase >= 3.22` 선택) |
+| LAMMPS (`pair_style d3/kang`용) | CMake 빌드 지원 버전 (테스트: `stable 2026-09-30`), `units metal`, `atom_style molecular` 예제 실행 시 `-D PKG_MOLECULE=ON` |
 
-- 이 README의 모든 시간과 측정: NVIDIA RTX 4090 한 장
+## 설치 방법
 
-### 설치
+사용 목적에 따라 [Python & ASE (`pip`)](#1-python--ase-pip-가장-간단한-설치) 또는 [LAMMPS](#2-lammps-처음부터-빌드-d3kang-단독) 방법을 선택하면 됩니다.
+
+### Conda 환경 빠른 준비 (root 권한 불필요)
+
+시스템에 최신 CMake나 C++ 컴파일러가 없을 때는 아래 conda 환경을 먼저 만들고, `nvcc`가 `PATH`에 잡히도록 CUDA를 로드합니다.
+
+```bash
+conda create -n kangd3 -c conda-forge python=3.11 numpy cmake ninja cxx-compiler ase -y
+conda activate kangd3
+
+# HPC 클러스터라면 CUDA 모듈을 로드하거나 CUDA_HOME을 지정:
+module load cuda/12.8   # 또는: export CUDA_HOME=/usr/local/cuda; export PATH=$CUDA_HOME/bin:$PATH
+nvcc --version
+```
+
+### GPU 아키텍처 (`CMAKE_CUDA_ARCHITECTURES` / `CUDAARCHS`)
+
+GPU가 장착된 머신에서는 `pip install`, `cmake`, `install.sh` 실행 시 **`nvidia-smi`로 GPU 아키텍처를 자동 감지**합니다.
+
+**GPU가 없는 클러스터 로그인 노드**에서는 자동 감지가 되지 않으므로 아래 표를 보고 `CUDAARCHS=<아키텍처>`(또는 `KANGD3_CUDA_ARCH=<아키텍처>`, `-D CMAKE_CUDA_ARCHITECTURES=<아키텍처>`)를 직접 넘겨야 합니다.
+
+```bash
+nvidia-smi --query-gpu=name,compute_cap --format=csv   # 예: 8.9 -> 89 입력
+```
+
+| GPU 세대 / 모델 | Compute capability | 입력값 |
+|---|---|---|
+| Volta (V100) | 7.0 | `70` |
+| Turing (T4, RTX 2080 Ti) | 7.5 | `75` |
+| Ampere (A100, A40) | 8.0 | `80` |
+| Ampere (RTX 3090, RTX A6000) | 8.6 | `86` |
+| Ada (RTX 4090, L40S) | 8.9 | `89` |
+| Hopper (H100, H200) | 9.0 | `90` |
+| Blackwell (B100/B200, RTX 50xx / PRO 6000) | 10.0 / 12.0 | `100` / `120` |
+
+여러 GPU를 동시에 지원하려면 `"80;86;89;90"`처럼 세미콜론으로 묶어 지정할 수 있습니다.
+
+### 1. Python & ASE (`pip`, 가장 간단한 설치)
+
+NVIDIA GPU와 `nvcc`가 있는 환경에서는 클론 후 `pip install` 한 줄로 CUDA 라이브러리까지 자동 빌드되어 설치됩니다.
 
 ```bash
 git clone https://github.com/polar2251/KANG-D3.git
-bash KANG-D3/install.sh /path/to/lammps        # src/와 cmake/가 있는 LAMMPS 폴더
-
-cd /path/to/lammps
-cmake -S cmake -B build -D CMAKE_CUDA_ARCHITECTURES=<GPU 아키텍처, 예: 89>
-cmake --build build -j
-build/lmp -h | grep d3/kang
+cd KANG-D3
+pip install .              # libkangd3.so 컴파일 및 kangd3 설치 (ASE 포함 시 ".[ase]")
 ```
 
-`install.sh`는 소스를 `lammps/src/`에 복사하고, `cmake/CMakeLists.txt` 끝에 CUDA를 켜고
-`pair_d3_kang.cu`를 `lammps` 타깃에 추가하는 블록을 붙인다(백업: `CMakeLists.txt.bak_kangd3`).
+저장소를 따로 받지 않고 GitHub에서 바로 설치할 수도 있습니다:
+
+```bash
+pip install "git+https://github.com/polar2251/KANG-D3.git"
+```
+
+자주 쓰는 옵션:
+
+- **GPU 없는 로그인 노드에서 빌드** (기존 conda 환경의 cmake/setuptools 사용 시 `--no-build-isolation` 권장):
+  ```bash
+  CUDAARCHS=89 pip install --no-build-isolation ".[ase]"
+  ```
+- **개발용 editable 설치** (소스 수정 시 즉시 반영):
+  ```bash
+  pip install --no-build-isolation -e ".[ase]"
+  ```
+
+### 2. LAMMPS 처음부터 빌드 (`d3/kang` 단독)
+
+```bash
+git clone --depth 1 https://github.com/lammps/lammps.git
+git clone https://github.com/polar2251/KANG-D3.git
+
+bash KANG-D3/install.sh lammps     # src/* 복사 및 lammps/cmake/CMakeLists.txt 자동 패치
+
+cd lammps
+cmake -S cmake -B build \
+  -D CMAKE_BUILD_TYPE=Release \
+  -D CMAKE_CUDA_ARCHITECTURES=89 \
+  -D PKG_MOLECULE=ON \
+  -D BUILD_MPI=ON                  # MPI 없이 단일 빌드시 생략 또는 OFF
+cmake --build build -j 8
+./build/lmp -h | grep d3/kang      # d3/kang 등록 확인
+```
+
+`install.sh`는 `src/*`를 `lammps/src/`에 복사하고 `lammps/cmake/CMakeLists.txt` 백업(`CMakeLists.txt.bak_kangd3`)을 만든 뒤 세 가지 CMake 구성을 자동 처리합니다:
+
+- **순정 LAMMPS**: 파일 끝에 `# KANG-D3 pair d3/kang` 블록을 추가해 CUDA와 `pair_d3_kang.cu`를 활성화합니다.
+- **SevenNet GPU D3가 이미 패치된 트리 (`# SevenNet GPU D3`)**: 기존 CUDA 설정을 건드리지 않고 SevenNet 블록 바로 뒤에 `pair_d3_kang.cu`만 추가합니다.
+- **`file(GLOB ... *.cu)`를 쓰는 트리**: 추가 수정 없이 소스 파일만 갱신합니다.
+
+코드를 업데이트한 뒤 `bash KANG-D3/install.sh /path/to/lammps`를 다시 실행하면 바뀐 파일만 덮어씁니다. `--fmad=true`를 끄려면 `KANGD3_FMAD=false bash KANG-D3/install.sh ...`로 실행합니다.
+
+### 3. MLIP와 함께 쓰는 LAMMPS (MACE / Symmetrix-XL / Kokkos ML-IAP / SevenNet)
+
+MLIP용 LAMMPS 빌드를 시작하기 **전에** 먼저 `install.sh`를 실행합니다.
+
+```bash
+bash KANG-D3/install.sh /path/to/lammps
+```
+
+그다음 기존에 쓰던 MLIP/Kokkos CMake 명령으로 LAMMPS를 빌드합니다(`-D CMAKE_CUDA_ARCHITECTURES=<아키텍처>`, `-D CMAKE_CXX_STANDARD=17` 또는 `20` 포함). 실행 시에는 `pair_style hybrid/overlay`로 결합합니다([examples/in.mlip_plus_d3.lmp](examples/in.mlip_plus_d3.lmp) 참고).
+
+### 4. 독립 C 공유 라이브러리 (`libkangd3.so`) 직접 빌드
+
+`pip` 없이 직접 CMake로 빌드해 `PYTHONPATH`나 C/C++ 프로젝트에 연결할 때:
+
+```bash
+cmake -S lib -B build-lib -D CMAKE_CUDA_ARCHITECTURES=89   # GPU 장착 머신이면 아키텍처 옵션 생략 가능
+cmake --build build-lib -j                                # libkangd3.so 생성 및 python/kangd3/로 복사
+export PYTHONPATH=$PWD/python
+```
+
+헤더(`lib/kangd3.h`)와 공유 라이브러리를 특정 경로에 설치하려면:
+
+```bash
+cmake --install build-lib --prefix /your/install/prefix
+```
+
+### 설치 확인
+
+Python 동작 확인(`pip install` 또는 `PYTHONPATH=$PWD/python` 설정 후):
+
+```bash
+python3 -c '
+import numpy as np
+from kangd3 import D3
+d3 = D3(damping="bj", functional="pbe", device="gpu")
+r = d3.compute([8, 1, 1], [[0, 0, 0], [0.96, 0, 0], [-0.24, 0.93, 0]], pbc=False)
+print("E (eV):", r["energy"], "F max:", np.abs(r["forces"]).max())
+'
+```
+
+전체 단위·정확도 테스트(`cpu`는 호스트에서 실행되어 GPU 없이도 가능, `gpu`는 커널 변형과 `threads_per_atom` 검증):
+
+```bash
+pip install dftd3
+python3 python/tests/test_kangd3.py cpu
+python3 python/tests/test_kangd3.py gpu
+```
+
+LAMMPS 예제 실행:
+
+```bash
+cd examples
+/path/to/lammps/build/lmp -in in.d3_only.lmp
+```
+
+### 문제 해결
+
+- **`nvcc not found` / `Could not find CUDAToolkit`**: CUDA 모듈을 로드하거나 `export CUDA_HOME=/path/to/cuda`, `export PATH=$CUDA_HOME/bin:$PATH`를 설정합니다.
+- **`could not auto-detect an NVIDIA GPU`**: GPU가 없는 로그인 노드에서 발생합니다. `CUDAARCHS=89`(`pip`) 또는 `-D CMAKE_CUDA_ARCHITECTURES=89`(`cmake`)를 지정하세요.
+- **`nvcc`에서 호스트 GCC 버전 오류 (`unsupported GNU version`)**: `CMAKE_ARGS="-DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-12"`(또는 `cmake -D CMAKE_CUDA_HOST_COMPILER=...`)로 호환 컴파일러를 지정합니다.
+- **`examples/*.lmp`에서 `Unrecognized atom style 'molecular'` 오류**: `-D PKG_MOLECULE=ON`을 켜고 LAMMPS를 다시 빌드합니다.
+- **`libkangd3.so not found`**: `pip install --no-build-isolation .` 또는 `cmake --build build-lib -j`를 실행하거나 `export KANGD3_LIB=/path/to/libkangd3.so`를 지정합니다.
+- **`pair_style hybrid/overlay`에서 `zero` 파싱 오류**: Grimme zero damping은 `zero`가 아니라 `original`로 입력해야 합니다.
 
 ## 사용법
 
@@ -152,42 +302,46 @@ damping 이름을 `zero`가 아니라 `original`로 한 것은, `zero`가 LAMMPS
 ## 정확도
 
 - 같은 커널의 CPU 빌드를 [simple-dftd3](https://github.com/dftd3/simple-dftd3)와 비교했다
-  (fp64, 같은 상수). 상대 오차는 에너지 4e-15, 힘 4e-12, virial 3e-12이고,
-  주기 상자, slab, 삼사정계, 큰 상자를 모두 확인했다(`test/run_tests.py`).
-- LAMMPS에서 SevenNet의 GPU `pair_style d3`와 비교했다(1,002원자, Al slab + 탄화수소).
-  D3만 계산하면 힘의 최대 차이는 6.7e-8 eV/Å이다. [MACE](https://github.com/ACEsuit/mace)(Symmetrix-XL)와 함께 쓰면 에너지 차이는
-  2e-8 eV/atom, 힘의 최대 차이는 1.2e-6 eV/Å이고, 1 fs로 500 step NVE를 돌렸을 때 에너지 드리프트도 같다.
+  (fp64, 같은 상수): 상대 오차 `4e-15`(에너지), `4e-12`(힘), `3e-12`(virial).
+  주기 상자, slab, 삼사정계, 큰 상자를 모두 확인(`test/run_tests.py`).
+- GPU `fp64` 빌드는 모든 검증 셀(`slab_pe`, `water85`, `hea`)에서 `simple-dftd3`와
+  에너지 `1.63e-09` eV/atom, 최대 힘 차이 `1.41e-08` eV/Å 이내로 일치.
+- 기본 혼합 정밀도(`precision fp32`)는 1,048,576원자까지 `KANG-D3 fp64` 대비
+  2체 에너지 `7.49e-08` eV/atom · 힘 `1.23e-07` eV/Å 이내,
+  ATM 켬(`rcut3 = 21.1670904` Å) 조건에서도 힘 `1.10e-07` eV/Å 이내로 일치.
 
 ## 성능
 
-![d3/kang 성능](docs/performance.png)
+![KANG-D3 성능 비교](docs/performance.png)
 
-모두 단정밀도(fp32). `dispersion/d3`(CPU)는 배정밀도만 있다.
+NVIDIA RTX 4090 (24 GB), PBE-D3(BJ), `cutoff = 50.2021628` Å, `cn_cutoff = 21.1670904` Å 기준 측정
+(상세 수치: [results/two_body_20261126/](results/two_body_20261126/), [results/atm_20261126/](results/atm_20261126/)).
 
-- (a) D3 부분만, LAMMPS: 스텝당 시간, 고엔트로피 합금
-- (b) MACE와 함께 한 스텝 전체, LAMMPS: 스텝당 시간, Al slab + 탄화수소
-- (c) Python 라이브러리: 호출당 시간, Al slab + 탄화수소. LASP-D3는 모든 상자 높이가 150.6 Å 이상일 때만 cell list를 쓰므로 160 Å 두 그룹에서만 쓰고, 나머지(60 Å slab)는 전체 쌍을 합산한다.
-
-D3만의 GPU 메모리: SevenNet `d3`는 16,032원자에서 1.9 GB(25,050원자부터 실패),
-`d3/kang`은 1,002~100,200원자에서 약 0.4 GB이고 대부분 CUDA context(원자당 약 200바이트가 추가).
+- **(a) LAMMPS 2체 (CrMnFeCoNi HEA)**: 혼합 정밀도 `d3/kang`은 **216.04 ms/step**(`slab_pe`, 1,013,760원자),
+  **386.12 ms/step**(`water85`, 1,044,480원자), **440.03 ms/step**(`hea`, 1,048,576원자)로 100만 원자 이상까지
+  선형 확장. 공통 크기 기준 SevenNet GPU `d3`(약 16k 원자 이후 실패) 대비 **2.85–40.0배**, MarcD3 Kokkos single
+  (`slab` k=32 / `bulk` k=8에서 OOM) 대비 **13.7–491.3배**, `fp64` 기준 6 MPI CPU `dispersion/d3` 대비 **45.5–270.9배** 빠름.
+- **(b) LAMMPS + MACE-MPA-0 (`slab_pe`)**: MACE-MPA-0(Symmetrix-XL 0.1.2 fp32)에 2체 `d3/kang` 결합 시 스텝 시간 증가는
+  전체 구조·크기에서 **19.2–41.6%**. 3체 ATM까지 켜면 112,640–131,072원자까지 517–553 MiB 내에 완료(2체 대비 **32.7–155.9배**).
+- **(c) Python 인터페이스 (HEA)**: 혼합 정밀도 `kangd3`은 1,048,576원자 **507.40 ms/call**(`slab_pe` 1.01M **249.37 ms**,
+  `water85` 1.04M **440.74 ms**). LASP-D3 대비 전체 **11.4–364.3배**(LASP-D3 셀 리스트 전환점 150.6 Å 이상에서 **57.7–163.7배**),
+  Symmetrix-XL `D3Correction`(fp32) 대비 **2.82–9.96배**, `fp64` 기준 6스레드 CPU `simple-dftd3` 대비 **19.8–573.8배** 빠름.
+- **최대 GPU 메모리 (LAMMPS, idle 1 MiB 제외)**: ~105만 원자까지 혼합 정밀도 **397–697 MiB**, `fp64` **397–779 MiB**.
 
 ## Python과 C 라이브러리
 
-같은 CUDA 코드를 LAMMPS 밖에서도 쓸 수 있다.
-
-```bash
-cmake -S lib -B build-lib -D CMAKE_CUDA_ARCHITECTURES=<GPU 아키텍처>
-cmake --build build-lib -j            # libkangd3.so, python/kangd3/에도 복사됨
-export PYTHONPATH=$PWD/python
-```
-
 ```python
 from kangd3 import D3, KangD3Calculator
+
 d3 = D3(damping="bj", functional="pbe")              # pair style과 같은 키워드
 r = d3.compute(numbers, positions, cell, pbc=True)   # 입력은 Å
 r["energy"], r["forces"], r["stress"]                # eV, eV/Å, eV/Å^3 (ASE 순서)
 
-atoms.calc = KangD3Calculator(functional="pbe")      # ASE
+# 선택: 힘만 빠르게 계산하거나 3체 ATM 활성화
+f_only = d3.compute(numbers, positions, cell, pbc=True, energy=False)
+d3_atm = D3(damping="bj", functional="pbe", atm=True, rcut3=20.0)
+
+atoms.calc = KangD3Calculator(functional="pbe")      # ASE calculator (필요 시 atm=True 전달)
 ```
 
 C API는 `lib/kangd3.h`에 있다. `python/tests/test_kangd3.py`는 라이브러리를 simple-dftd3 및 유한 차분과
@@ -205,25 +359,27 @@ cd test && python3 run_tests.py
 ### 저장소 구성
 
 ```
-src/            pair style (pair_d3_kang.*), CUDA 엔진 (d3_kang_gpu.cuh), LAMMPS와 무관한 코어
-                (d3_kang_core.h), 파라미터 테이블
-lib/            C API를 가진 독립 공유 라이브러리 (libkangd3.so)
-python/         Python 패키지 kangd3 (ctypes, ASE calculator)와 테스트
-install.sh      LAMMPS 소스 트리에 설치
-docs/           README에 쓰는 그림
-examples/       LAMMPS 입력 파일과 벤치 구조 3개
-test/           simple-dftd3와 비교하는 CPU 테스트
-tools/          파라미터 생성기(dftd3-lib 기반), 보고서 스크립트
-contrib/slurm/  SLURM 클러스터용 빌드/검증/벤치마크 스크립트 예 (설치에는 필요 없음).
-                 작성자의 클러스터에 맞춰 썼고, 사이트 설정은 site.sh에 있음
+src/             pair style (pair_d3_kang.*), CUDA 엔진 (d3_kang_gpu.cuh), LAMMPS와 무관한 코어
+                 (d3_kang_core.h), 파라미터 테이블
+lib/             C API를 가진 독립 공유 라이브러리 (libkangd3.so) 및 CMakeLists.txt
+python/          Python 패키지 kangd3 (ctypes, ASE calculator)와 테스트
+pyproject.toml   pip 설치용 PEP 517 메타데이터
+setup.py         pip install용 CMake 기반 setuptools 빌드 스크립트
+install.sh       LAMMPS 소스 트리에 설치
+docs/            README에 쓰는 그림
+examples/        LAMMPS 입력 파일과 벤치 구조 3개
+test/            simple-dftd3와 비교하는 CPU 테스트
+tools/           파라미터 생성기(dftd3-lib 기반), README 그래프/보고서 스크립트
+results/         2체 및 ATM 벤치마크 요약 표·그래프
+contrib/slurm/   SLURM 클러스터용 빌드/검증/벤치마크 스크립트 예 (설치에는 필요 없음)
 contrib/compare/ Python에서 다른 D3 구현과 비교
 ```
 
 ## 제한
 
 - MPI 1개, GPU 1개 (도메인 분할 없음).
-- 3체(ATM) 항은 선택 사항이다(`three_body yes`).
-- `units metal`만 지원한다.
+- 3체(ATM) 항은 선택 사항이다(`three_body yes` / `atm=True`).
+- LAMMPS에서는 `units metal`만 지원한다.
 - 비주기 방향에서는 원자가 상자 안에 있다고 가정한다(LAMMPS의 `f`, `s`, `m`에서는 성립).
 
 ## 인용

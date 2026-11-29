@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=61", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kangd3"
+version = "0.1.0"
+description = "Kernel-Accelerated, N-linear GPU DFT-D3 (two-body and three-body ATM)"
+readme = "README.md"
+requires-python = ">=3.8"
+license = { file = "LICENSE" }
+authors = [{ name = "Huiyeol Lee", email = "polar2251@pusan.ac.kr" }]
+dependencies = ["numpy>=1.20"]
+
+[project.optional-dependencies]
+ase = ["ase>=3.22"]
+test = ["dftd3>=1.0"]
+
+[project.urls]
+Homepage = "https://github.com/polar2251/KANG-D3"
+Repository = "https://github.com/polar2251/KANG-D3"

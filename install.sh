@@ -66,9 +66,33 @@ else
 
 # KANG-D3 pair d3/kang
 # GPU DFT-D3 pair style (https://github.com/polar2251/KANG-D3). Needs a CUDA compiler;
-# set the GPU architecture with -D CMAKE_CUDA_ARCHITECTURES=<arch> (e.g. 89 for RTX 4090).
-if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES AND NOT DEFINED ENV{CUDAARCHS})
-  message(FATAL_ERROR "pair d3/kang: set -D CMAKE_CUDA_ARCHITECTURES=<arch> (e.g. 80, 86, 89, 90, 120)")
+# auto-detects the local GPU via nvidia-smi when available, otherwise set -D CMAKE_CUDA_ARCHITECTURES=<arch> or CUDAARCHS=<arch>.
+if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES OR CMAKE_CUDA_ARCHITECTURES STREQUAL "")
+  if(DEFINED ENV{KANGD3_CUDA_ARCH} AND NOT "$ENV{KANGD3_CUDA_ARCH}" STREQUAL "")
+    string(REGEX REPLACE "^sm_?" "" _kangd3_arch "$ENV{KANGD3_CUDA_ARCH}")
+    set(CMAKE_CUDA_ARCHITECTURES "${_kangd3_arch}")
+  elseif(DEFINED ENV{CUDAARCHS} AND NOT "$ENV{CUDAARCHS}" STREQUAL "")
+    set(CMAKE_CUDA_ARCHITECTURES "$ENV{CUDAARCHS}")
+  else()
+    find_program(_KANGD3_NVIDIA_SMI nvidia-smi)
+    if(_KANGD3_NVIDIA_SMI)
+      execute_process(
+        COMMAND "${_KANGD3_NVIDIA_SMI}" --query-gpu=compute_cap --format=csv,noheader
+        OUTPUT_VARIABLE _KANGD3_CC
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET
+      )
+      if(_KANGD3_CC MATCHES "^([0-9]+)\\.([0-9]+)")
+        set(CMAKE_CUDA_ARCHITECTURES "${CMAKE_MATCH_1}${CMAKE_MATCH_2}")
+        message(STATUS "KANG-D3: auto-detected GPU architecture sm_${CMAKE_CUDA_ARCHITECTURES} via nvidia-smi")
+      endif()
+    endif()
+  endif()
+endif()
+if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES OR CMAKE_CUDA_ARCHITECTURES STREQUAL "")
+  message(FATAL_ERROR
+    "pair d3/kang: could not auto-detect an NVIDIA GPU. Set -D CMAKE_CUDA_ARCHITECTURES=<arch> or CUDAARCHS=<arch> "
+    "(V100=70, T4/RTX20=75, A100=80, RTX30/A6000=86, RTX40/L40S=89, H100/H200=90, RTX50/Blackwell=120)")
 endif()
 enable_language(CUDA)
 find_package(CUDAToolkit REQUIRED)
