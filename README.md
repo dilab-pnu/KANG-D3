@@ -301,6 +301,8 @@ Best threads per atom found:
 | 16,000 to 50,000 | 2 to 4 |
 | above 60,000 | 1 |
 
+Cross-architecture sweeps on NVIDIA RTX A6000 (`sm_86`) and RTX PRO 6000 Blackwell (`sm_120`) confirmed that the autotuning candidate set and single-precision occupancy caps tuned on RTX 4090 (`sm_89`) remain near-optimal without architecture-specific retuning (Supporting Information S8; raw tables in [results/multigpu_autotune_20261130/](results/multigpu_autotune_20261130/)).
+
 ## Accuracy
 
 - CPU build of the same kernels against [simple-dftd3](https://github.com/dftd3/simple-dftd3)
