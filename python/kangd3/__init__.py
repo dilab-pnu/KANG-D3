@@ -16,6 +16,7 @@ GNU General Public License version 2. Author: Huiyeol Lee, polar2251@pusan.ac.kr
 """
 import ctypes
 import os
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -69,14 +70,23 @@ def _configure_lib(lib):
     return lib
 
 
+def _platform_lib_names():
+    if sys.platform == "darwin":
+        return ("libkangd3.dylib",)
+    if sys.platform == "win32":
+        return ("kangd3.dll", "libkangd3.dll")
+    return ("libkangd3.so",)
+
+
 def load_library(path=None):
-    """Load libkangd3.so (explicit path, or $KANGD3_LIB / this package directory / system path)."""
+    """Load libkangd3 shared library (explicit path, or $KANGD3_LIB / this package directory / system path)."""
     global _lib
     if path is not None:
         return _configure_lib(ctypes.CDLL(os.fspath(path)))
     if _lib is not None:
         return _lib
-    candidates = [os.environ.get("KANGD3_LIB"), str(Path(__file__).with_name("libkangd3.so")), "libkangd3.so"]
+    lib_names = _platform_lib_names()
+    candidates = [os.environ.get("KANGD3_LIB"), *(str(Path(__file__).with_name(n)) for n in lib_names), *lib_names]
     errors = []
     for c in candidates:
         if not c:
@@ -87,7 +97,7 @@ def load_library(path=None):
         except OSError as e:
             errors.append(f"{c}: {e}")
     else:
-        raise OSError("libkangd3.so not found; build it with cmake -S lib -B build-lib "
+        raise OSError(f"{lib_names[0]} not found; build it with cmake -S lib -B build-lib "
                       "-D CMAKE_CUDA_ARCHITECTURES=<arch> or set KANGD3_LIB.\n" + "\n".join(errors))
     _lib = lib
     return lib
@@ -109,6 +119,14 @@ class D3:
     def __init__(self, damping="bj", functional="pbe", cutoff=50.2, cn_cutoff=20.0, precision="fp32",
                  kernel="auto", threads_per_atom=0, cell_width=0.0, device="gpu", timing=False, library=None,
                  prune="auto", fast_math=True, atm=False, rcut3=None):
+        if not isinstance(damping, str) or not isinstance(functional, str):
+            raise ValueError("damping and functional must be strings")
+        if precision not in ("fp32", "fp64"):
+            raise ValueError("precision must be fp32 or fp64")
+        if kernel not in _KERNELS:
+            raise ValueError("kernel must be auto, block or thread")
+        if device not in ("gpu", "cpu"):
+            raise ValueError("device must be gpu or cpu")
         self._h = None
         self._init_kwargs = dict(
             damping=damping, functional=functional, cutoff=cutoff, cn_cutoff=cn_cutoff, precision=precision,
@@ -116,16 +134,12 @@ class D3:
             timing=timing, library=library, prune=prune, fast_math=fast_math, atm=atm, rcut3=rcut3,
         )
         self._lib = load_library(library)
+        if atm and not hasattr(self._lib, "kangd3_set_atm"):
+            raise RuntimeError("loaded libkangd3 library is too old for atm=True")
         self._h = self._lib.kangd3_new()
         if not self._h:
             raise MemoryError("kangd3_new failed")
-        if precision not in ("fp32", "fp64"):
-            raise ValueError("precision must be fp32 or fp64")
-        if kernel not in _KERNELS:
-            raise ValueError("kernel must be auto, block or thread")
-        if device not in ("gpu", "cpu"):
-            raise ValueError("device must be gpu or cpu")
-        self._check(self._lib.kangd3_set_method(self._h, damping.encode(), functional.lower().encode()))
+        self._check(self._lib.kangd3_set_method(self._h, damping.lower().encode(), functional.lower().encode()))
         self._check(self._lib.kangd3_set_cutoffs(self._h, float(cutoff), float(cn_cutoff)))
         self._check(self._lib.kangd3_set_options(self._h, int(precision == "fp64"), _KERNELS[kernel],
                                                  int(threads_per_atom), float(cell_width), int(device == "gpu")))
@@ -139,6 +153,8 @@ class D3:
     def __copy__(self):
         clone = D3(**self._init_kwargs)
         if not getattr(self, "_energy_on", True):
+            if not hasattr(clone._lib, "kangd3_set_energy"):
+                raise RuntimeError("loaded libkangd3 library is too old for energy=False")
             clone._check(clone._lib.kangd3_set_energy(clone._h, 0))
             clone._energy_on = False
         return clone
@@ -154,7 +170,8 @@ class D3:
 
     def _check(self, rc):
         if rc != 0:
-            raise RuntimeError(self._lib.kangd3_error(self._h).decode())
+            err = self._lib.kangd3_error(self._h)
+            raise RuntimeError(err.decode() if err else f"kangd3 error ({rc})")
 
     def _types(self, numbers):
         raw = np.asarray(numbers)
@@ -257,6 +274,8 @@ class D3:
         energy=False: forces only (faster); energy, virial and stress are NaN."""
         want = bool(energy or atom_energies)
         if getattr(self, "_energy_on", True) != want:
+            if not hasattr(self._lib, "kangd3_set_energy"):
+                raise RuntimeError("loaded libkangd3 library is too old for energy=False")
             self._check(self._lib.kangd3_set_energy(self._h, int(want)))
             self._energy_on = want
         pos_in = np.asarray(positions, dtype=np.float64)

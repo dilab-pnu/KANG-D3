@@ -3,6 +3,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 from setuptools import Distribution, find_packages, setup
@@ -44,12 +45,13 @@ def build_libkangd3(out_dir, build_temp, debug=False, parallel=None):
         or os.environ.get("CMAKE_CUDA_ARCHITECTURES")
     )
     if arch:
-        cmake_args.append(f"-DCMAKE_CUDA_ARCHITECTURES={re.sub(r'^sm_?', '', arch)}")
+        arch_clean = ";".join(re.sub(r"^sm_?", "", a.strip()) for a in arch.split(";") if a.strip())
+        cmake_args.append(f"-DCMAKE_CUDA_ARCHITECTURES={arch_clean}")
 
     extra_args = shlex.split(os.environ.get("CMAKE_ARGS", ""))
     cuda_home = os.environ.get("CUDA_HOME") or os.environ.get("CUDA_PATH")
     if cuda_home and not any("CMAKE_CUDA_COMPILER" in a for a in extra_args):
-        nvcc = Path(cuda_home) / "bin" / "nvcc"
+        nvcc = Path(cuda_home) / "bin" / ("nvcc.exe" if sys.platform == "win32" else "nvcc")
         if nvcc.exists():
             cmake_args.append(f"-DCUDAToolkit_ROOT={cuda_home}")
             cmake_args.append(f"-DCMAKE_CUDA_COMPILER={nvcc}")

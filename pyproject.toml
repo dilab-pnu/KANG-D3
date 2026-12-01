@@ -7,7 +7,7 @@ name = "kangd3"
 version = "0.1.0"
 description = "Kernel-Accelerated, N-linear GPU DFT-D3 (two-body and three-body ATM)"
 readme = "README.md"
-requires-python = ">=3.8"
+requires-python = ">=3.9"
 license = "GPL-2.0-only"
 license-files = ["LICENSE"]
 authors = [{ name = "Huiyeol Lee", email = "polar2251@pusan.ac.kr" }]
