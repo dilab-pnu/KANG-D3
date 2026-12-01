@@ -145,8 +145,19 @@ void PairD3Kang::settings(int narg, char **arg) {
                         "[precision fp32|fp64] [kernel auto|block|thread] [threads_per_atom N] [cell W] [prune auto|yes|no] [retune yes|no] [math strict|fast] [three_body yes|no] [rcut3 R] [timing yes|no]";
     if (narg < 2) error->all(FLERR, "Illegal pair_style d3/kang command. Usage: {}", usage);
 
-    // defaults: VASP DFT-D3 cutoffs, in Angstrom
+    // defaults: VASP DFT-D3 cutoffs, in Angstrom (reset all optional flags when pair_style is reissued)
     double rcut_ang = 50.2, rcn_ang = 20.0, rcut3_ang = -1.0;
+    use_fp64 = 0;
+    kernel_mode = 2;
+    tpa_fixed = 0;
+    cell_width = -1.0;
+    prune = 2;
+    retune = 1;
+    fast_math = 1;
+    atm = 0;
+    rthr3 = 0.0;
+    timing = 0;
+    impl->eng.reset_tuning();
 
     if (utils::is_double(arg[0]))
         error->all(FLERR, "pair d3/kang: give the cutoffs as keywords in Angstrom, e.g. "
@@ -171,7 +182,7 @@ void PairD3Kang::settings(int narg, char **arg) {
         const std::string key = arg[iarg], val = arg[iarg + 1];
         if (key == "cutoff" || key == "cn_cutoff") {
             const double r = utils::numeric(FLERR, val, false, lmp);
-            if (r <= 0.0) error->all(FLERR, "pair d3/kang: {} must be positive", key);
+            if (!std::isfinite(r) || r <= 0.0) error->all(FLERR, "pair d3/kang: {} must be finite and positive", key);
             (key == "cutoff" ? rcut_ang : rcn_ang) = r;
         } else if (key == "precision") {
             if (val == "fp32") use_fp64 = 0;
@@ -188,7 +199,8 @@ void PairD3Kang::settings(int narg, char **arg) {
                 error->all(FLERR, "pair d3/kang: threads_per_atom must be 1, 2, 4, ..., 512");
         } else if (key == "cell") {
             cell_width = utils::numeric(FLERR, val, false, lmp);
-            if (cell_width <= 0.0) error->all(FLERR, "pair d3/kang: cell width must be positive");
+            if (!std::isfinite(cell_width) || cell_width <= 0.0)
+                error->all(FLERR, "pair d3/kang: cell width must be finite and positive");
         } else if (key == "prune") {
             prune = (val == "auto") ? 2 : utils::logical(FLERR, val, false, lmp);
         } else if (key == "retune") {
@@ -201,7 +213,8 @@ void PairD3Kang::settings(int narg, char **arg) {
             atm = utils::logical(FLERR, val, false, lmp);
         } else if (key == "rcut3") {
             rcut3_ang = utils::numeric(FLERR, val, false, lmp);
-            if (rcut3_ang <= 0.0) error->all(FLERR, "pair d3/kang: rcut3 must be positive");
+            if (!std::isfinite(rcut3_ang) || rcut3_ang <= 0.0)
+                error->all(FLERR, "pair d3/kang: rcut3 must be finite and positive");
         } else if (key == "timing") {
             timing = utils::logical(FLERR, val, false, lmp);
         } else {
@@ -340,11 +353,16 @@ void PairD3Kang::compute(int eflag, int vflag) {
     for (int s = 0; s < n; s++) {
         const int i = order[s];
         const double *fs = &g.f_host[3 * static_cast<size_t>(s)];
+        if (!std::isfinite(fs[0]) || !std::isfinite(fs[1]) || !std::isfinite(fs[2]))
+            error->one(FLERR, "pair d3/kang: non-finite energy, force or virial (overlapping atoms?)");
         f[i][0] += fs[0] * fconv;
         f[i][1] += fs[1] * fconv;
         f[i][2] += fs[2] * fconv;
         if (!need_ev) continue;
         const double *evs = &g.ev_host[7 * static_cast<size_t>(s)];
+        for (int c = 0; c < 7; c++)
+            if (!std::isfinite(evs[c]))
+                error->one(FLERR, "pair d3/kang: non-finite energy, force or virial (overlapping atoms?)");
         esum += evs[0];
         for (int c = 0; c < 6; c++) vsum[c] += evs[1 + c];
         if (eflag_atom) eatom[i] += evs[0] * econv;

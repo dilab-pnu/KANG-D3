@@ -1,0 +1,5 @@
+include LICENSE README.md README.ko.md CITATION.cff install.sh
+graft src
+graft lib
+prune python/kangd3/__pycache__
+global-exclude *.so *.so.* *.dylib *.dll *.o *.obj *.pyc __pycache__

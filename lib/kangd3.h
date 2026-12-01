@@ -52,7 +52,7 @@ int kangd3_threads_per_atom(const kangd3_calc *c);
 int kangd3_tuning(const kangd3_calc *c);
 /* on = 0: kangd3_compute returns forces only (energy, virial and atom energies are NaN); faster pair loop */
 int kangd3_set_energy(kangd3_calc *c, int on);
-/* accumulated timing (s): host cell list, upload, CN, weights, two-body, CN force, download */
+/* accumulated timing (s): host cell list, upload, CN (includes fused weights on GPU), weights (CPU), two-body, CN force, download */
 long kangd3_timing(const kangd3_calc *c, double *t7);
 
 #ifdef __cplusplus

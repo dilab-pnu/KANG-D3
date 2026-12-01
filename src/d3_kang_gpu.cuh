@@ -23,9 +23,11 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <cmath>
+#include <exception>
 #include <functional>
 #include <stdexcept>
 #include <string>
@@ -400,6 +402,12 @@ class Engine {
         if (ndev == 0) on_error("no CUDA device found");
         int dev = 0, sms = 0, per_sm = 0, nblk = 0;
         cuda_check(cudaGetDevice(&dev), "cudaGetDevice", on_error);
+        if (gpu_dev >= 0 && gpu_dev != dev) {
+            release();
+            invalidate_device();
+            reset_tuning();
+            dev_mem_used_mib = -1;
+        }
         cuda_check(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev), "cudaDeviceGetAttribute", on_error);
         cuda_check(cudaDeviceGetAttribute(&per_sm, cudaDevAttrMaxThreadsPerMultiProcessor, dev),
                    "cudaDeviceGetAttribute", on_error);
@@ -411,6 +419,7 @@ class Engine {
                                                                      KANGD3_BLOCK, 0), "cudaOccupancy", on_error);
         const int resident = (nblk > 0) ? std::min(per_sm, nblk * KANGD3_BLOCK) : per_sm;
         gpu_threads = static_cast<long>(sms) * resident;
+        gpu_dev = dev;
     }
 
     /* first guess for kernel auto: the smallest power of two (<= 512) with n * tpa >= the
@@ -475,12 +484,26 @@ class Engine {
        Angstrom, origin: box origin in Angstrom, periodic: flags per lattice direction */
     void compute(int n, const double *x, const int *type0, const double *lat, const double *origin,
                  const int *periodic) {
-        if (!ready()) on_error("elements or damping not set");
+        if (!dmp_set) on_error("elements or damping not set");
+        if (n == 0) {
+            f_host.clear();
+            ev_host.clear();
+            return;
+        }
+        if (!types_ready) on_error("elements or damping not set");
+        if (use_gpu) {
+            int cur_dev = -1;
+            cuda_check(cudaGetDevice(&cur_dev), "cudaGetDevice", on_error);
+            if (cur_dev != gpu_dev) init_device();
+        }
         if (use_fp64) compute_impl<double>(n, x, type0, lat, origin, periodic);
         else compute_impl<float>(n, x, type0, lat, origin, periodic);
     }
 
     void release() {
+        int prev_dev = -1;
+        const bool switch_dev = gpu_dev >= 0 && cudaGetDevice(&prev_dev) == cudaSuccess && prev_dev != gpu_dev;
+        if (switch_dev) cudaSetDevice(gpu_dev);
         dev_offk_gen = -1;
         cxyz.release(); cell_start.release(); offk_cn.release(); offk_vdw.release(); mxc.release(); atm_maxcnt.release();
         c6ref.release(); cnref.release(); f.release(); ev.release();
@@ -488,9 +511,12 @@ class Engine {
         if (ev0) cudaEventDestroy(ev0);
         if (ev1) cudaEventDestroy(ev1);
         ev0 = ev1 = nullptr;
+        gpu_dev = -1;
+        if (switch_dev) cudaSetDevice(prev_dev);
     }
 
   private:
+    int gpu_dev = -1;
     // kernel auto measurement
     int tune_n = 0;
     long tune_noff = 0;
@@ -702,8 +728,9 @@ class Engine {
         tpa_used = use_gpu ? choose_tpa(n, v.noff_vdw) : 1;
         const bool autok = use_gpu && kernel_mode == 2 && tpa_fixed == 0;
         const bool measuring = autok && (tuned_tpa == 0 || pt_left > 0);
-        // compile-time variant of pass 3 (the fast pair term exists for BJ damping only)
-        const int vdw_opt = ((fast_math && dmp.type == DAMP_BJ) ? VDW_OPT_FAST : 0) | (prune_now() ? VDW_OPT_PRUNE : 0) |
+        // compile-time variant of pass 3 (the fast pair term exists for BJ damping only; keep r^14 below fp32 overflow)
+        const bool allow_fast = fast_math && dmp.type == DAMP_BJ && (std::is_same<R, double>::value || rthr <= 2.5e5);
+        const int vdw_opt = (allow_fast ? VDW_OPT_FAST : 0) | (prune_now() ? VDW_OPT_PRUNE : 0) |
                             (need_ev ? 0 : VDW_OPT_NOEV);
         v.prune_cn = (vdw_opt & VDW_OPT_PRUNE) ? 1 : 0;    // the CN passes skip out-of-range cells too (same results)
 
@@ -742,8 +769,22 @@ class Engine {
             auto t5 = clock::now();
             t_atm_call = 0.0;
             if (atm) {
+                std::atomic<bool> failed{false};
+                std::exception_ptr omp_ex = nullptr;
                 #pragma omp parallel for schedule(dynamic, 1)
-                for (int i = 0; i < n; i++) atom_atm(v, i);
+                for (int i = 0; i < n; i++) {
+                    if (failed.load(std::memory_order_relaxed)) continue;
+                    try {
+                        atom_atm(v, i);
+                    } catch (...) {
+                        #pragma omp critical
+                        {
+                            if (!omp_ex) omp_ex = std::current_exception();
+                        }
+                        failed.store(true, std::memory_order_relaxed);
+                    }
+                }
+                if (omp_ex) std::rethrow_exception(omp_ex);
                 t_atm_call = std::chrono::duration<double>(clock::now() - t5).count();
             }
             #pragma omp parallel for schedule(dynamic, 8)
@@ -797,8 +838,14 @@ class Engine {
         /* ---- GPU passes ---- */
         if (autok) {
             if (!ev0) {
-                cuda_check(cudaEventCreate(&ev0), "cudaEventCreate", e);
-                cuda_check(cudaEventCreate(&ev1), "cudaEventCreate", e);
+                cudaEvent_t tmp = nullptr;
+                cuda_check(cudaEventCreate(&tmp), "cudaEventCreate", e);
+                ev0 = tmp;
+            }
+            if (!ev1) {
+                cudaEvent_t tmp = nullptr;
+                cuda_check(cudaEventCreate(&tmp), "cudaEventCreate", e);
+                ev1 = tmp;
             }
             cuda_check(cudaEventRecord(ev0), "cudaEventRecord", e);
         }
