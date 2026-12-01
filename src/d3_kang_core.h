@@ -24,9 +24,12 @@
 #define KANGD3_CORE_H
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "d3_kang_elempar.h"
@@ -95,22 +98,32 @@ inline void load_type_pars(const std::vector<int> &Z, TypePars &tp) {
     static const double r0ab_table[MAX_ELEM][MAX_ELEM] = KANGD3_R0AB_TABLE;
     static const double c6ab_table[32385][5] = KANGD3_C6AB_TABLE;
 
-    const int nt = static_cast<int>(Z.size());
-    tp.nt = nt;
-    tp.rcov.assign(nt, 0.0);
-    tp.r2r4.assign(nt, 0.0);
-    tp.r0ab.assign(nt * nt, 0.0);
-    tp.r0c.assign(nt * nt, 0.0);
-    tp.c6ref.assign(nt * nt * MAXC * MAXC, -1.0);
-    tp.cnref.assign(nt * MAXC, 0.0);
-    tp.mxc.assign(nt, 0);
+    if (Z.empty()) throw std::runtime_error("no elements given");
+    if (Z.size() > static_cast<size_t>(INT_MAX)) throw std::runtime_error("too many element types");
+    const size_t nts = Z.size();
+    for (size_t i = 0; i < nts; i++) {
+        if (Z[i] < 1 || Z[i] > MAX_ELEM)
+            throw std::runtime_error("atomic number " + std::to_string(Z[i]) + " not supported (1-94)");
+    }
+    if (nts > std::numeric_limits<size_t>::max() / (MAXC * MAXC) / nts)
+        throw std::runtime_error("type table size overflow");
 
-    for (int i = 0; i < nt; i++) {
-        tp.rcov[i] = RCOV_REF[Z[i] - 1] * (AU_TO_ANG / KANGD3_PARAM_AU_TO_ANG);
-        tp.r2r4[i] = R2R4_REF[Z[i] - 1];
-        for (int j = 0; j < nt; j++) {
-            tp.r0ab[i * nt + j] = r0ab_table[Z[i] - 1][Z[j] - 1] / KANGD3_PARAM_AU_TO_ANG;
-            tp.r0c[i * nt + j] = std::cbrt(tp.r0ab[i * nt + j]);
+    TypePars out;
+    out.nt = static_cast<int>(nts);
+    out.rcov.assign(nts, 0.0);
+    out.r2r4.assign(nts, 0.0);
+    out.r0ab.assign(nts * nts, 0.0);
+    out.r0c.assign(nts * nts, 0.0);
+    out.c6ref.assign(nts * nts * MAXC * MAXC, -1.0);
+    out.cnref.assign(nts * MAXC, 0.0);
+    out.mxc.assign(nts, 0);
+
+    for (size_t i = 0; i < nts; i++) {
+        out.rcov[i] = RCOV_REF[Z[i] - 1] * (AU_TO_ANG / KANGD3_PARAM_AU_TO_ANG);
+        out.r2r4[i] = R2R4_REF[Z[i] - 1];
+        for (size_t j = 0; j < nts; j++) {
+            out.r0ab[i * nts + j] = r0ab_table[Z[i] - 1][Z[j] - 1] / KANGD3_PARAM_AU_TO_ANG;
+            out.r0c[i * nts + j] = std::cbrt(out.r0ab[i * nts + j]);
         }
     }
 
@@ -120,19 +133,20 @@ inline void load_type_pars(const std::vector<int> &Z, TypePars &tp) {
         const int code2 = static_cast<int>(c6ab_table[row][2]);
         const int z1 = (code1 - 1) % 100 + 1, a = (code1 - 1) / 100;
         const int z2 = (code2 - 1) % 100 + 1, b = (code2 - 1) / 100;
-        for (int i = 0; i < nt; i++) {
+        for (size_t i = 0; i < nts; i++) {
             if (Z[i] != z1) continue;
-            for (int j = 0; j < nt; j++) {
+            for (size_t j = 0; j < nts; j++) {
                 if (Z[j] != z2) continue;
-                tp.mxc[i] = std::max(tp.mxc[i], a + 1);
-                tp.mxc[j] = std::max(tp.mxc[j], b + 1);
-                tp.c6ref[((i * nt + j) * MAXC + a) * MAXC + b] = c6ab_table[row][0];
-                tp.c6ref[((j * nt + i) * MAXC + b) * MAXC + a] = c6ab_table[row][0];
-                tp.cnref[i * MAXC + a] = c6ab_table[row][3];
-                tp.cnref[j * MAXC + b] = c6ab_table[row][4];
+                out.mxc[i] = std::max(out.mxc[i], a + 1);
+                out.mxc[j] = std::max(out.mxc[j], b + 1);
+                out.c6ref[((i * nts + j) * MAXC + a) * MAXC + b] = c6ab_table[row][0];
+                out.c6ref[((j * nts + i) * MAXC + b) * MAXC + a] = c6ab_table[row][0];
+                out.cnref[i * MAXC + a] = c6ab_table[row][3];
+                out.cnref[j * MAXC + b] = c6ab_table[row][4];
             }
         }
     }
+    tp = std::move(out);
 }
 #endif
 
@@ -211,6 +225,11 @@ struct CellGrid {
     void build(int natoms, const double *x_ang, const int *type0,
                const double *lat_ang, const double *origin_ang, const int *periodic_in,
                double rthr, double cnthr, double cell_width) {
+        if (natoms < 0 || static_cast<long long>(natoms) * MAXC > INT_MAX)
+            throw std::runtime_error("atom count out of range");
+        if (!std::isfinite(rthr) || !std::isfinite(cnthr) || !(rthr > 0.0) || !(cnthr > 0.0) ||
+            !std::isfinite(cell_width) || !(cell_width > 0.0))
+            throw std::runtime_error("cutoffs and cell width must be finite and positive");
         n = natoms;
         for (int d = 0; d < 3; d++) {
             periodic[d] = periodic_in[d];
@@ -238,7 +257,10 @@ struct CellGrid {
         // perpendicular heights of the box along each lattice direction
         const double h[3] = {std::fabs(vol) / nbc, std::fabs(vol) / nca, std::fabs(vol) / nab};
 
-        for (int d = 0; d < 3; d++) nc[d] = std::max(1, static_cast<int>(std::floor(h[d] / cell_width)));
+        for (int d = 0; d < 3; d++) {
+            const double q = std::floor(h[d] / cell_width);
+            nc[d] = (q >= 1.0) ? static_cast<int>(std::min(q, 1.0e9)) : 1;
+        }
         while (static_cast<double>(nc[0]) * nc[1] * nc[2] > 16.0e6) {      // keep the cell table small
             int dmax = 0;
             for (int d = 1; d < 3; d++) if (nc[d] > nc[dmax]) dmax = d;
@@ -309,8 +331,14 @@ struct CellGrid {
         key.push_back(rthr); key.push_back(cnthr);
         if (!reuse_offsets || key != offsets_key) {
             const double w[3] = {h[0] / nc[0], h[1] / nc[1], h[2] / nc[2]};
-            build_offsets(std::sqrt(cnthr), w, offk_cn, offd_cn);
-            build_offsets(std::sqrt(rthr), w, offk_vdw, offd_vdw);
+            std::vector<int> k_cn, k_vdw;
+            std::vector<double> d_cn, d_vdw;
+            build_offsets(std::sqrt(cnthr), w, k_cn, d_cn);
+            build_offsets(std::sqrt(rthr), w, k_vdw, d_vdw);
+            offk_cn.swap(k_cn);
+            offd_cn.swap(d_cn);
+            offk_vdw.swap(k_vdw);
+            offd_vdw.swap(d_vdw);
             offsets_key.swap(key);
             offsets_gen++;
         }
@@ -331,10 +359,17 @@ struct CellGrid {
        component (exact for orthogonal boxes). */
     void build_offsets(double rc, const double *w, std::vector<int> &offk, std::vector<double> &offd) const {
         int m[3];
+        double grid_pts = 1.0;
         for (int d = 0; d < 3; d++) {
-            m[d] = static_cast<int>(std::floor(rc / w[d])) + 1;
-            if (!periodic[d]) m[d] = std::min(m[d], nc[d] - 1);
+            double mf = std::floor(rc / w[d]) + 1.0;
+            if (!periodic[d]) mf = std::min(mf, static_cast<double>(nc[d] - 1));
+            if (!std::isfinite(mf) || mf > 1.0e8)
+                throw std::runtime_error("cutoff / cell width ratio too large");
+            m[d] = static_cast<int>(mf);
+            grid_pts *= (2.0 * mf + 1.0);
         }
+        if (!std::isfinite(grid_pts) || grid_pts > 2.0e8)
+            throw std::runtime_error("cutoff / cell width ratio produces too many neighbor cell offsets");
         offk.clear();
         offd.clear();
         const double rc2 = rc * rc * (1.0 + 1.0e-10);
@@ -428,14 +463,14 @@ struct View {
      BJ  : [0] = R0^6,       [1] = R0^8,       [2] = s8 * 3 * r2r4_i * r2r4_j
            with R0 = a1 * sqrt(3 * r2r4_i * r2r4_j) + a2 */
 inline void make_pairpar(const TypePars &tp, const Damping &d, std::vector<double> &pairpar) {
-    const int nt = tp.nt;
-    pairpar.assign(nt * nt * 3, 0.0);
-    for (int i = 0; i < nt; i++)
-        for (int j = 0; j < nt; j++) {
-            double *q = &pairpar[(i * nt + j) * 3];
+    const size_t nts = static_cast<size_t>(tp.nt);
+    pairpar.assign(nts * nts * 3, 0.0);
+    for (size_t i = 0; i < nts; i++)
+        for (size_t j = 0; j < nts; j++) {
+            double *q = &pairpar[(i * nts + j) * 3];
             if (d.type == DAMP_ZERO || d.type == DAMP_ZEROM) {
-                q[0] = d.a1 * tp.r0ab[i * nt + j];
-                q[1] = d.a2 * tp.r0ab[i * nt + j];
+                q[0] = d.a1 * tp.r0ab[i * nts + j];
+                q[1] = d.a2 * tp.r0ab[i * nts + j];
                 q[2] = d.s8 * tp.r2r4[i] * tp.r2r4[j];
             } else {
                 const double r42x3 = 3.0 * tp.r2r4[i] * tp.r2r4[j];
@@ -574,7 +609,7 @@ KANGD3_FN void atom_weights(const View<R> &v, int i) {
     }
     for (int t = 0; t < v.nt; t++) {
         const int mt = v.mxc[t];
-        const double *c6 = v.c6ref + (t * v.nt + ti) * MAXC * MAXC;
+        const double *c6 = v.c6ref + (static_cast<long long>(t) * v.nt + ti) * MAXC * MAXC;
         for (int a = 0; a < MAXC; a++) {
             double g = 0.0;
             if (a < mt)
@@ -993,9 +1028,11 @@ struct HostArrays {
             pos[s] = Pos4<R>{static_cast<R>(g.xrel[k]), static_cast<R>(g.xrel[k + 1]), static_cast<R>(g.xrel[k + 2]), g.type[s]};
         }
         if (offsets_gen == g.offsets_gen) return;
+        std::vector<R> d_cn(g.offd_cn.begin(), g.offd_cn.end());
+        std::vector<R> d_vdw(g.offd_vdw.begin(), g.offd_vdw.end());
+        offd_cn.swap(d_cn);
+        offd_vdw.swap(d_vdw);
         offsets_gen = g.offsets_gen;
-        offd_cn.assign(g.offd_cn.begin(), g.offd_cn.end());
-        offd_vdw.assign(g.offd_vdw.begin(), g.offd_vdw.end());
     }
 };
 

@@ -76,6 +76,10 @@ def ours(name, numbers, pos, cell, periodic, damping, prec, cell_width, exe=None
     return e, rest[:, :3], vir, r.stderr.strip()
 
 
+def _nanmax(a, b):
+    return float('nan') if (np.isnan(a) or np.isnan(b)) else max(a, b)
+
+
 def main():
     build_exe()
     cases = [
@@ -101,7 +105,7 @@ def main():
                         err = [abs(e - e_ref) / abs(e_ref), np.abs(f - f_ref).max() / np.abs(f_ref).max(),
                                np.abs(w - w_ref).max() / np.abs(w_ref).max()]
                         key = (prec, consts)
-                        worst[key] = [max(a, b) for a, b in zip(worst.get(key, [0, 0, 0]), err)]
+                        worst[key] = [_nanmax(a, b) for a, b in zip(worst.get(key, [0.0, 0.0, 0.0]), err)]
                         print(f'{name:16s} {damping:5s} {prec:5s} {cw:6.0f} {consts:>7s} {e_ref:14.8f} {err[0]:9.1e} {err[1]:9.1e} {err[2]:9.1e}')
     # Replication check: a 2x2x1 supercell must give 4x the energy and virial and the same forces.
     numbers, pos, cell, periodic = struct_interface(True)
@@ -112,7 +116,7 @@ def main():
     e4, f4, w4, info4 = ours('rep4', np.tile(numbers, 4), pos4, cell4, periodic, 'bj', 'fp64', 20.0)
     rep_err = [abs(e4 - 4 * e1) / abs(4 * e1), np.abs(f4 - np.tile(f1, (4, 1))).max() / np.abs(f1).max(),
                np.abs(w4 - 4 * w1).max() / np.abs(4 * w1).max()]
-    ok_rep = max(rep_err) < 1e-10
+    ok_rep = bool(np.isfinite(rep_err).all() and max(rep_err) < 1e-10)
     print(f'\nreplication 2x2x1 ({4 * len(numbers)} atoms) vs 1x1x1: energy {rep_err[0]:.1e}, force {rep_err[1]:.1e}, '
           f'virial {rep_err[2]:.1e}  [{info4}]')
 
@@ -123,7 +127,7 @@ def main():
     except subprocess.CalledProcessError as ex:
         noev_err = float('inf')
         print(ex.stderr)
-    ok_noev = noev_err == 0.0
+    ok_noev = bool(np.isfinite(noev_err) and noev_err == 0.0)
     print(f'forces-only run (no energy/virial buffer) vs full run: max force difference {noev_err:.1e}')
 
     print()

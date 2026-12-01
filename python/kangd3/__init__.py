@@ -26,24 +26,8 @@ _KERNELS = {"thread": 0, "block": 1, "auto": 2}
 _lib = None
 
 
-def load_library(path=None):
-    """Load libkangd3.so (path, $KANGD3_LIB, this package directory, system path)."""
-    global _lib
-    if _lib is not None and path is None:
-        return _lib
-    candidates = [path, os.environ.get("KANGD3_LIB"), str(Path(__file__).with_name("libkangd3.so")), "libkangd3.so"]
-    errors = []
-    for c in candidates:
-        if not c:
-            continue
-        try:
-            lib = ctypes.CDLL(c)
-            break
-        except OSError as e:
-            errors.append(f"{c}: {e}")
-    else:
-        raise OSError("libkangd3.so not found; build it with cmake -S lib -B build-lib "
-                      "-D CMAKE_CUDA_ARCHITECTURES=<arch> or set KANGD3_LIB.\n" + "\n".join(errors))
+def _configure_lib(lib):
+    """Attach ctypes argtypes and restypes to a loaded libkangd3 handle."""
     P = ctypes.c_void_p
     dp = np.ctypeslib.ndpointer(dtype=np.float64, flags="C_CONTIGUOUS")
     ip = np.ctypeslib.ndpointer(dtype=np.int32, flags="C_CONTIGUOUS")
@@ -52,6 +36,7 @@ def load_library(path=None):
         @staticmethod
         def from_param(obj):
             return None if obj is None else dp.from_param(obj)
+
     lib.kangd3_new.restype = P
     lib.kangd3_free.argtypes = [P]
     lib.kangd3_error.restype = ctypes.c_char_p
@@ -81,8 +66,30 @@ def load_library(path=None):
     for f in ("kangd3_set_method", "kangd3_set_cutoffs", "kangd3_set_options", "kangd3_set_tuning", "kangd3_set_timing",
               "kangd3_set_elements", "kangd3_compute"):
         getattr(lib, f).restype = ctypes.c_int
-    if path is None:
-        _lib = lib
+    return lib
+
+
+def load_library(path=None):
+    """Load libkangd3.so (explicit path, or $KANGD3_LIB / this package directory / system path)."""
+    global _lib
+    if path is not None:
+        return _configure_lib(ctypes.CDLL(os.fspath(path)))
+    if _lib is not None:
+        return _lib
+    candidates = [os.environ.get("KANGD3_LIB"), str(Path(__file__).with_name("libkangd3.so")), "libkangd3.so"]
+    errors = []
+    for c in candidates:
+        if not c:
+            continue
+        try:
+            lib = _configure_lib(ctypes.CDLL(c))
+            break
+        except OSError as e:
+            errors.append(f"{c}: {e}")
+    else:
+        raise OSError("libkangd3.so not found; build it with cmake -S lib -B build-lib "
+                      "-D CMAKE_CUDA_ARCHITECTURES=<arch> or set KANGD3_LIB.\n" + "\n".join(errors))
+    _lib = lib
     return lib
 
 
@@ -102,6 +109,12 @@ class D3:
     def __init__(self, damping="bj", functional="pbe", cutoff=50.2, cn_cutoff=20.0, precision="fp32",
                  kernel="auto", threads_per_atom=0, cell_width=0.0, device="gpu", timing=False, library=None,
                  prune="auto", fast_math=True, atm=False, rcut3=None):
+        self._h = None
+        self._init_kwargs = dict(
+            damping=damping, functional=functional, cutoff=cutoff, cn_cutoff=cn_cutoff, precision=precision,
+            kernel=kernel, threads_per_atom=threads_per_atom, cell_width=cell_width, device=device,
+            timing=timing, library=library, prune=prune, fast_math=fast_math, atm=atm, rcut3=rcut3,
+        )
         self._lib = load_library(library)
         self._h = self._lib.kangd3_new()
         if not self._h:
@@ -123,6 +136,16 @@ class D3:
         self._elements = None
         self._type_of = None
 
+    def __copy__(self):
+        clone = D3(**self._init_kwargs)
+        if not getattr(self, "_energy_on", True):
+            clone._check(clone._lib.kangd3_set_energy(clone._h, 0))
+            clone._energy_on = False
+        return clone
+
+    def __deepcopy__(self, memo):
+        return self.__copy__()
+
     def __del__(self):
         h = getattr(self, "_h", None)
         if h:
@@ -134,11 +157,14 @@ class D3:
             raise RuntimeError(self._lib.kangd3_error(self._h).decode())
 
     def _types(self, numbers):
-        numbers = np.asarray(numbers, dtype=np.int64)
-        if numbers.ndim != 1:
-            raise ValueError(f"numbers must be a 1D array of atomic numbers, got shape {numbers.shape}")
-        if len(numbers) == 0:
+        raw = np.asarray(numbers)
+        if raw.ndim != 1:
+            raise ValueError(f"numbers must be a 1D array of atomic numbers, got shape {raw.shape}")
+        if len(raw) == 0:
             return np.empty(0, dtype=np.int32)
+        if raw.dtype == np.bool_ or not np.issubdtype(raw.dtype, np.integer):
+            raise ValueError(f"atomic numbers must be integers, got dtype {raw.dtype}")
+        numbers = raw.astype(np.int64, copy=False)
         elems = tuple(sorted(set(numbers.tolist())))
         if elems[0] < 1 or elems[-1] > 94:
             raise ValueError(f"atomic number outside 1..94 ({elems[0]}..{elems[-1]})")
@@ -163,11 +189,17 @@ class D3:
             raise ValueError("positions must contain only finite values")
         pbc_arr = np.asarray(pbc)
         if pbc_arr.ndim == 0:
-            pbc = np.array([bool(pbc_arr)] * 3, dtype=bool)
+            pbc_vals = np.repeat(pbc_arr.reshape(1), 3)
         elif pbc_arr.shape == (3,):
-            pbc = np.array([bool(p) for p in pbc_arr], dtype=bool)
+            pbc_vals = pbc_arr
         else:
             raise ValueError(f"pbc must be a bool or sequence of length 3, got shape {pbc_arr.shape}")
+        if pbc_vals.dtype == np.bool_:
+            pbc = pbc_vals.copy()
+        elif np.issubdtype(pbc_vals.dtype, np.integer) and np.all((pbc_vals == 0) | (pbc_vals == 1)):
+            pbc = pbc_vals.astype(bool)
+        else:
+            raise ValueError(f"pbc flags must be booleans or 0/1 integers, got {pbc_arr!r}")
         if cell is None:
             lat = np.zeros((3, 3), dtype=np.float64)
         else:
@@ -176,6 +208,27 @@ class D3:
                 raise ValueError(f"cell must have shape (3, 3), got {lat.shape}")
             if not np.isfinite(lat).all():
                 raise ValueError("cell must contain only finite values")
+        if pbc.any() and not pbc.all():
+            per_idx = [d for d in range(3) if pbc[d]]
+            non_idx = [d for d in range(3) if not pbc[d]]
+            if any(np.linalg.norm(lat[d]) < 1e-8 for d in non_idx):
+                if len(per_idx) == 2:
+                    nrm = np.cross(lat[per_idx[0]], lat[per_idx[1]])
+                    nlen = np.linalg.norm(nrm)
+                    if nlen >= 1e-8 and np.linalg.norm(lat[non_idx[0]]) < 1e-8:
+                        lat[non_idx[0]] = nrm / nlen
+                elif len(per_idx) == 1:
+                    v0 = lat[per_idx[0]]
+                    v0n = np.linalg.norm(v0)
+                    if v0n >= 1e-8:
+                        e0 = v0 / v0n
+                        trial = np.eye(3)[int(np.argmin(np.abs(e0)))]
+                        e1 = np.cross(e0, trial)
+                        e1 /= np.linalg.norm(e1)
+                        e2 = np.cross(e0, e1)
+                        for axis, cand in zip(non_idx, (e1, e2)):
+                            if np.linalg.norm(lat[axis]) < 1e-8:
+                                lat[axis] = cand
         margin = 1.0
         if abs(np.linalg.det(lat)) < 1e-8:
             if pbc.any():
@@ -242,7 +295,7 @@ class D3:
         return bool(self._lib.kangd3_tuning(self._h)) if hasattr(self._lib, "kangd3_tuning") else False
 
     def timing(self):
-        """(ncalls, dict of accumulated seconds per stage), with timing=True."""
+        """(ncalls, dict of accumulated seconds per stage), with timing=True (on GPU weights is fused into cn)."""
         t = np.zeros(7)
         nc = self._lib.kangd3_timing(self._h, t)
         names = ("cell_list", "upload", "cn", "weights", "two_body", "cn_force", "download")

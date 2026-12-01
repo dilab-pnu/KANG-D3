@@ -67,7 +67,8 @@ int kangd3_set_method(kangd3_calc *c, const char *damping, const char *functiona
 
 int kangd3_set_cutoffs(kangd3_calc *c, double cutoff, double cn_cutoff) {
     return guarded(c, [&] {
-        if (!(cutoff > 0.0) || !(cn_cutoff > 0.0)) throw std::runtime_error("cutoffs must be positive");
+        if (!std::isfinite(cutoff) || !std::isfinite(cn_cutoff) || !(cutoff > 0.0) || !(cn_cutoff > 0.0))
+            throw std::runtime_error("cutoffs must be finite and positive");
         const double rc = cutoff / kangd3::AU_TO_ANG, rn = cn_cutoff / kangd3::AU_TO_ANG;
         c->eng.rthr = rc * rc;
         c->eng.cnthr = rn * rn;
@@ -81,6 +82,7 @@ int kangd3_set_options(kangd3_calc *c, int fp64, int kernel, int threads_per_ato
         const int t = threads_per_atom;
         if (t != 0 && (t < 1 || t > KANGD3_MAX_TPA || (t & (t - 1)) != 0))
             throw std::runtime_error("threads_per_atom must be 0 or 1, 2, 4, ..., 512");
+        if (!std::isfinite(cell_width)) throw std::runtime_error("cell_width must be finite");
         kangd3::Engine &g = c->eng;
         if (g.use_fp64 != (fp64 ? 1 : 0)) c->device_ready = false;    // occupancy depends on precision
         g.use_fp64 = fp64 ? 1 : 0;
@@ -98,6 +100,7 @@ int kangd3_set_options(kangd3_calc *c, int fp64, int kernel, int threads_per_ato
 
 int kangd3_set_atm(kangd3_calc *c, int on, double rcut3) {
     return guarded(c, [&] {
+        if (!std::isfinite(rcut3)) throw std::runtime_error("rcut3 must be finite");
         c->eng.atm = on != 0;
         c->rcut3 = rcut3;
         c->eng.reset_tuning();
@@ -149,7 +152,7 @@ int kangd3_compute(kangd3_calc *c, int n, const double *positions, const int *ty
             if (types[s] < 0 || types[s] >= g.ntypes())
                 throw std::runtime_error("atom " + std::to_string(s) + ": type " + std::to_string(types[s]) +
                                          " is outside 0.." + std::to_string(g.ntypes() - 1));
-        if (!c->device_ready) {
+        if (n > 0 && !c->device_ready) {
             g.init_device();
             c->device_ready = true;
         }
@@ -158,6 +161,13 @@ int kangd3_compute(kangd3_calc *c, int n, const double *positions, const int *ty
             g.rthr3 = r * r;
         }
         g.compute(n, positions, types, lattice, origin, pbc);
+        for (double x : g.f_host)
+            if (!std::isfinite(x))
+                throw std::runtime_error("non-finite energy, force or virial (overlapping atoms?)");
+        if (g.need_ev)
+            for (double x : g.ev_host)
+                if (!std::isfinite(x))
+                    throw std::runtime_error("non-finite energy, force or virial (overlapping atoms?)");
 
         const double fconv = kangd3::AU_TO_EV / kangd3::AU_TO_ANG, econv = kangd3::AU_TO_EV;
         const std::vector<int> &order = g.order();
@@ -173,7 +183,12 @@ int kangd3_compute(kangd3_calc *c, int n, const double *positions, const int *ty
             e += evs[0];
             for (int k = 0; k < 6; k++) vs[k] += evs[1 + k];
         }
-        if (!g.need_ev) e = vs[0] = vs[1] = vs[2] = vs[3] = vs[4] = vs[5] = std::nan("");
+        if (!g.need_ev) {
+            const double nanv = std::nan("");
+            if (atom_energy)
+                for (int i = 0; i < n; i++) atom_energy[i] = nanv;
+            e = vs[0] = vs[1] = vs[2] = vs[3] = vs[4] = vs[5] = nanv;
+        }
         if (energy) *energy = e * econv;
         if (virial)
             for (int k = 0; k < 6; k++) virial[k] = vs[k] * econv;
