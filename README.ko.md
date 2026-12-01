@@ -299,6 +299,8 @@ damping 이름을 `zero`가 아니라 `original`로 한 것은, `zero`가 LAMMPS
 | 16,000~50,000 | 2~4 |
 | 60,000 초과 | 1 |
 
+NVIDIA RTX A6000(`sm_86`)과 RTX PRO 6000 Blackwell(`sm_120`)에서 교차 검증한 결과도 RTX 4090(`sm_89`)에서 맞춘 오토튜닝 후보 집합과 단정밀도 occupancy 제한 설정이 별도 재튜닝 없이 거의 최적에 근접함을 확인했습니다(Supporting Information S8, 원시 요약: [results/multigpu_autotune_20261130/](results/multigpu_autotune_20261130/)).
+
 ## 정확도
 
 - 같은 커널의 CPU 빌드를 [simple-dftd3](https://github.com/dftd3/simple-dftd3)와 비교했다
