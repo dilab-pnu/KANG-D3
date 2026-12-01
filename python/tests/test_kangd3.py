@@ -25,16 +25,6 @@ from structures import struct_interface, struct_triclinic_small   # noqa: E402
 
 AU = 0.52917726
 HA = 27.21138505
-device = sys.argv[1] if len(sys.argv) > 1 else "gpu"
-ok = True
-
-
-def report(name, err, tol):
-    global ok
-    good = err < tol
-    ok &= good
-    print(f"  {name:48s} {err:9.2e}  (tol {tol:.0e})  {'ok' if good else 'FAIL'}")
-
 
 def reference(numbers, pos, cell, pbc, damping, rc, rcn):
     from dftd3.interface import DispersionModel, RationalDampingParam, ZeroDampingParam
@@ -52,275 +42,302 @@ def reference(numbers, pos, cell, pbc, damping, rc, rcn):
     return r["energy"] * HA, -r["gradient"] * HA / AU, r["virial"] * HA
 
 
-print(f"device: {device}")
-rc, rcn = 30.0, 15.0        # smaller than the defaults to keep the CPU check fast
-for name, (numbers, pos, cell, pbc) in [("triclinic_small", struct_triclinic_small()),
-                                        ("interface_ppf", struct_interface(False))]:
-    for damping in ("bj", "original"):
-        d3 = D3(damping, "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", device=device)
-        r = d3.compute(numbers, pos, cell, pbc)
-        try:
-            e, f, w = reference(numbers, pos, cell, pbc, "bj" if damping == "bj" else "zero", rc, rcn)
-            print(f"{name} {damping} vs simple-dftd3")
-            report("energy (relative)", abs(r["energy"] - e) / abs(e), 1e-5)
-            report("forces (max |dF| / max |F|)", np.abs(r["forces"] - f).max() / np.abs(f).max(), 1e-4)
-            vir = np.array([w[0, 0], w[1, 1], w[2, 2], w[0, 1], w[0, 2], w[1, 2]])
-            report("virial (max |dW| / max |W|)", np.abs(-r["virial"] - vir).max() / np.abs(vir).max(), 1e-4)
-        except ImportError:
-            print("  simple-dftd3 not installed (pip install dftd3): reference check skipped")
+def run_suite(device="gpu"):
+    if device not in ("cpu", "gpu"):
+        raise ValueError(f"device must be 'cpu' or 'gpu', got {device!r}")
+    ok = True
 
-# finite differences (fp64)
-numbers, pos, cell, pbc = struct_triclinic_small()
-d3 = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", device=device)
-r = d3.compute(numbers, pos, cell, pbc)
-h = 1e-4
-print("finite differences (triclinic_small, fp64)")
-fd = np.zeros((4, 3))
-for a in range(4):
-    for k in range(3):
-        p1, p2 = pos.copy(), pos.copy()
-        p1[a, k] += h
-        p2[a, k] -= h
-        fd[a, k] = -(d3.compute(numbers, p1, cell, pbc)["energy"] - d3.compute(numbers, p2, cell, pbc)["energy"]) / (2 * h)
-report("forces vs -dE/dx", np.abs(fd - r["forces"][:4]).max() / np.abs(r["forces"]).max(), 1e-6)
-vol = abs(np.linalg.det(cell))
-st = np.zeros(6)
-voigt = [(0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1)]
-hs = 1e-6     # small strain: a larger one moves pairs across the cutoff
-for v, (i, j) in enumerate(voigt):
-    def energy(eps):
-        strain = np.eye(3)
-        strain[i, j] += eps / (2 if i != j else 1)
-        strain[j, i] += eps / 2 if i != j else 0
-        return d3.compute(numbers, pos @ strain.T, cell @ strain.T, pbc)["energy"]
-    st[v] = (energy(hs) - energy(-hs)) / (2 * hs) / vol
-report("stress vs (1/V) dE/d(strain)", np.abs(st - r["stress"]).max() / np.abs(r["stress"]).max(), 1e-5)
+    def report(name, err, tol):
+        nonlocal ok
+        good = err < tol
+        ok &= good
+        print(f"  {name:48s} {err:9.2e}  (tol {tol:.0e})  {'ok' if good else 'FAIL'}")
 
-# forces-only mode (energy=False): no energy/virial buffer is written; forces unchanged, energy/virial NaN
-print(f"forces-only path ({device})")
-rf = d3.compute(numbers, pos, cell, pbc, energy=False)
-report("forces-only vs energy-mode forces", np.abs(rf["forces"] - r["forces"]).max() / np.abs(r["forces"]).max(), 1e-12)
-report("forces-only energy is NaN", 0.0 if np.isnan(rf["energy"]) else 1.0, 0.5)
-
-# an atom type outside 0..ntypes-1 must be rejected by the C API (it indexes tables directly)
-bad_types = d3._types(numbers).copy()
-bad_types[0] = 999
-good_types = d3._types
-d3._types = lambda _numbers: bad_types
-try:
-    d3.compute(numbers, pos, cell, pbc)
-    rejected = False
-except RuntimeError:
-    rejected = True
-finally:
-    d3._types = good_types
-report("out-of-range atom type is rejected", 0.0 if rejected else 1.0, 0.5)
-
-# per-atom energies optional vs omitted, plus Python/C-API input validation
-print(f"atom_energies & input validation ({device})")
-r_ae = d3.compute(numbers, pos, cell, pbc, atom_energies=True)
-report("atom_energies=False omits energies key", 0.0 if "energies" not in r else 1.0, 0.5)
-report("atom_energies=True sums to total energy", abs(r_ae["energies"].sum() - r_ae["energy"]) / abs(r_ae["energy"]), 1e-12)
-
-for label, fn in [
-    ("mismatched numbers length", lambda: d3.compute(numbers[:-1], pos, cell, pbc)),
-    ("bad positions shape", lambda: d3.compute(numbers[:1], np.array([0.0, 0.0, 0.0]), cell, pbc)),
-    ("bad pbc length", lambda: d3.compute(numbers, pos, cell, [True, False])),
-    ("bad cell shape", lambda: d3.compute(numbers, pos, np.zeros((2, 3)), True)),
-    ("non-finite position", lambda: d3.compute(numbers, np.where(np.arange(pos.size).reshape(pos.shape) == 0, np.nan, pos), cell, pbc)),
-]:
-    try:
-        fn()
-        bad_rejected = False
-    except ValueError:
-        bad_rejected = True
-    report(f"rejects {label}", 0.0 if bad_rejected else 1.0, 0.5)
-
-c_types = d3._types(numbers)
-c_pos = np.ascontiguousarray(pos, dtype=np.float64)
-c_orig = np.zeros(3, dtype=np.float64)
-c_pbc = np.array([1, 1, 1], dtype=np.int32)
-c_e = ctypes.c_double(0.0)
-c_f = np.zeros_like(c_pos)
-for label, lat_bad, pbc_bad in [
-    ("singular C lattice", np.zeros((3, 3), dtype=np.float64), c_pbc),
-    ("NaN C lattice", np.full((3, 3), np.nan, dtype=np.float64), c_pbc),
-    ("invalid C pbc flag", np.ascontiguousarray(cell, dtype=np.float64), np.array([2, 1, 1], dtype=np.int32)),
-]:
-    rc_bad = d3._lib.kangd3_compute(d3._h, len(c_pos), c_pos, c_types, lat_bad, c_orig, pbc_bad, ctypes.byref(c_e), c_f, None, None)
-    report(f"C API rejects {label}", 0.0 if rc_bad != 0 else 1.0, 0.5)
-
-bash_exe = shutil.which("bash")
-if bash_exe:
-    with tempfile.TemporaryDirectory() as td:
-        lmp_dir = Path(td) / "lammps"
-        (lmp_dir / "src").mkdir(parents=True)
-        (lmp_dir / "cmake").mkdir(parents=True)
-        (lmp_dir / "src" / "pair.h").write_text("// stub\n")
-        cm = lmp_dir / "cmake" / "CMakeLists.txt"
-        orig_cm = 'file(GLOB ALL_SOURCES "${LAMMPS_SOURCE_DIR}/*.cu")\n'
-        cm.write_text(orig_cm)
-        subprocess.run([bash_exe, str(HERE.parent.parent / "install.sh"), str(lmp_dir)], check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        report("install.sh detects /*.cu glob", 0.0 if cm.read_text() == orig_cm else 1.0, 0.5)
-
-# optional speed-ups: prune must not change anything, fast_math only the last digits
-print("prune / fast_math against the reference path, prune no + math strict (cutoffs 30 / 15 A)")
-for name, (numbers, pos, cell, pbc) in [("triclinic_small", struct_triclinic_small()),
-                                        ("interface_ppf", struct_interface(False)),
-                                        ("interface_ppp", struct_interface(True))]:
-    for prec, tol_fast in (("fp64", 1e-12), ("fp32", 2e-5)):
-        kw = dict(cutoff=rc, cn_cutoff=rcn, precision=prec, device=device, fast_math=False)
-        base = D3("bj", "pbe", prune=False, **kw).compute(numbers, pos, cell, pbc)
-        fmax = np.abs(base["forces"]).max()
+    print(f"device: {device}")
+    rc, rcn = 30.0, 15.0        # smaller than the defaults to keep the CPU check fast
+    for name, (numbers, pos, cell, pbc) in [("triclinic_small", struct_triclinic_small()),
+                                            ("interface_ppf", struct_interface(False))]:
         for damping in ("bj", "original"):
-            b = base if damping == "bj" else D3(damping, "pbe", prune=False, **kw).compute(numbers, pos, cell, pbc)
-            r = D3(damping, "pbe", prune=True, **kw).compute(numbers, pos, cell, pbc)
-            report(f"{name} {prec} {damping} prune: max |dF| (must be 0)", np.abs(r["forces"] - b["forces"]).max(), 1e-300)
-            report(f"{name} {prec} {damping} prune: |dE| (must be 0)", abs(r["energy"] - b["energy"]), 1e-300)
-        kw["fast_math"] = True
-        r = D3("bj", "pbe", prune=True, **kw).compute(numbers, pos, cell, pbc)
-        report(f"{name} {prec} bj fast_math: max |dF| / max |F|", np.abs(r["forces"] - base["forces"]).max() / fmax, tol_fast)
-        report(f"{name} {prec} bj fast_math: |dE| / |E|", abs(r["energy"] - base["energy"]) / abs(base["energy"]), tol_fast)
+            d3 = D3(damping, "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", device=device)
+            r = d3.compute(numbers, pos, cell, pbc)
+            try:
+                e, f, w = reference(numbers, pos, cell, pbc, "bj" if damping == "bj" else "zero", rc, rcn)
+                print(f"{name} {damping} vs simple-dftd3")
+                report("energy (relative)", abs(r["energy"] - e) / abs(e), 1e-5)
+                report("forces (max |dF| / max |F|)", np.abs(r["forces"] - f).max() / np.abs(f).max(), 1e-4)
+                vir = np.array([w[0, 0], w[1, 1], w[2, 2], w[0, 1], w[0, 2], w[1, 2]])
+                report("virial (max |dW| / max |W|)", np.abs(-r["virial"] - vir).max() / np.abs(vir).max(), 1e-4)
+            except ImportError:
+                print("  simple-dftd3 not installed (pip install dftd3): reference check skipped")
 
-if device == "gpu":
-    numbers, pos, cell, pbc = struct_interface(True)
-    for prec in ("fp64", "fp32"):
-        d_sw = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision=prec, device="cpu")
-        r_cpu = d_sw.compute(numbers, pos, cell, pbc)
-        rc_sw = d_sw._lib.kangd3_set_options(d_sw._h, int(prec == "fp64"), 2, 0, 0.0, 1)
-        if rc_sw != 0:
-            raise RuntimeError(d_sw._lib.kangd3_error(d_sw._h).decode())
-        r_gpu = d_sw.compute(numbers, pos, cell, pbc)
-        tol_sw = 1e-12 if prec == "fp64" else 1e-5
-        report(f"CPU->GPU handle switch ({prec}): |dE|/|E|", abs(r_gpu["energy"] - r_cpu["energy"]) / abs(r_cpu["energy"]), tol_sw)
-        report(f"CPU->GPU handle switch ({prec}): max |dF|", np.abs(r_gpu["forces"] - r_cpu["forces"]).max(), tol_sw)
-    ref = D3("bj", "pbe", precision="fp64", kernel="thread").compute(numbers, pos, cell, pbc)
-    print("gpu: interface_ppp (1,002 atoms), default cutoffs, against fp64 one thread per atom")
-    for tpa in (2, 8, 32, 128, 256, 512):
-        r = D3("bj", "pbe", precision="fp64", threads_per_atom=tpa).compute(numbers, pos, cell, pbc)
-        report(f"fp64 threads_per_atom {tpa}: max |dF| (eV/A)", np.abs(r["forces"] - ref["forces"]).max(), 1e-10)
-    d = D3("bj", "pbe")
-    r = d.compute(numbers, pos, cell, pbc)
-    report(f"fp32 auto ({d.threads_per_atom} threads/atom): max |dF| (eV/A)", np.abs(r["forces"] - ref["forces"]).max(), 1e-5)
-    report("fp32 auto: |dE| per atom (eV)", abs(r["energy"] - ref["energy"]) / len(numbers), 1e-6)
+    # finite differences (fp64)
+    numbers, pos, cell, pbc = struct_triclinic_small()
+    d3 = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", device=device)
+    r = d3.compute(numbers, pos, cell, pbc)
+    h = 1e-4
+    print("finite differences (triclinic_small, fp64)")
+    fd = np.zeros((4, 3))
+    for a in range(4):
+        for k in range(3):
+            p1, p2 = pos.copy(), pos.copy()
+            p1[a, k] += h
+            p2[a, k] -= h
+            fd[a, k] = -(d3.compute(numbers, p1, cell, pbc)["energy"] - d3.compute(numbers, p2, cell, pbc)["energy"]) / (2 * h)
+    report("forces vs -dE/dx", np.abs(fd - r["forces"][:4]).max() / np.abs(r["forces"]).max(), 1e-6)
+    vol = abs(np.linalg.det(cell))
+    st = np.zeros(6)
+    voigt = [(0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1)]
+    hs = 1e-6     # small strain: a larger one moves pairs across the cutoff
+    for v, (i, j) in enumerate(voigt):
+        def energy(eps):
+            strain = np.eye(3)
+            strain[i, j] += eps / (2 if i != j else 1)
+            strain[j, i] += eps / 2 if i != j else 0
+            return d3.compute(numbers, pos @ strain.T, cell @ strain.T, pbc)["energy"]
+        st[v] = (energy(hs) - energy(-hs)) / (2 * hs) / vol
+    report("stress vs (1/V) dE/d(strain)", np.abs(st - r["stress"]).max() / np.abs(r["stress"]).max(), 1e-5)
 
-    # CUDA device switching check (H2): test multi-GPU switch if >= 2 GPUs, and round-trip otherwise
+    # forces-only mode (energy=False): no energy/virial buffer is written; forces unchanged, energy/virial NaN
+    print(f"forces-only path ({device})")
+    rf = d3.compute(numbers, pos, cell, pbc, energy=False)
+    report("forces-only vs energy-mode forces", np.abs(rf["forces"] - r["forces"]).max() / np.abs(r["forces"]).max(), 1e-12)
+    report("forces-only energy is NaN", 0.0 if np.isnan(rf["energy"]) else 1.0, 0.5)
+
+    # an atom type outside 0..ntypes-1 must be rejected by the C API (it indexes tables directly)
+    bad_types = d3._types(numbers).copy()
+    bad_types[0] = 999
+    good_types = d3._types
+    d3._types = lambda _numbers: bad_types
     try:
-        cudart = ctypes.CDLL("libcudart.so")
-        ndev = ctypes.c_int(0)
-        if cudart.cudaGetDeviceCount(ctypes.byref(ndev)) == 0 and ndev.value >= 1:
-            d_dev = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", device="gpu")
-            r_dev0 = d_dev.compute(numbers, pos, cell, pbc)
-            target = 1 if ndev.value >= 2 else 0
-            if cudart.cudaSetDevice(target) == 0:
-                r_dev1 = d_dev.compute(numbers, pos, cell, pbc)
-                cudart.cudaSetDevice(0)
-                report(f"CUDA device {target} switch: |dE|/|E|", abs(r_dev1["energy"] - r_dev0["energy"]) / abs(r_dev0["energy"]), 1e-12)
-                report(f"CUDA device {target} switch: max |dF|", np.abs(r_dev1["forces"] - r_dev0["forces"]).max(), 1e-12)
-    except OSError:
-        pass
-
-# Audit regression checks (H1, M1, M2, M4, L1-L5, M10/M11)
-print(f"audit regression checks ({device})")
-# H1: copy/deepcopy creates independent handles
-d_orig = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", device=device)
-d_shallow = copy.copy(d_orig)
-d_deep = copy.deepcopy(d_orig)
-r_orig = d_orig.compute(numbers, pos, cell, pbc)
-del d_orig
-r_sh = d_shallow.compute(numbers, pos, cell, pbc)
-r_dp = d_deep.compute(numbers, pos, cell, pbc)
-report("copy.copy survives original del", abs(r_sh["energy"] - r_orig["energy"]), 1e-12)
-report("copy.deepcopy survives original del", abs(r_dp["energy"] - r_orig["energy"]), 1e-12)
-
-# L1: forces-only C call fills requested atom_energy buffer with NaNs
-d_noev = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", device=device)
-c_types_ae = d_noev._types(numbers)
-c_pos_ae = np.ascontiguousarray(pos, dtype=np.float64)
-c_lat_ae = np.ascontiguousarray(cell, dtype=np.float64)
-c_orig_ae = np.zeros(3, dtype=np.float64)
-c_pbc_ae = np.array([1, 1, 1], dtype=np.int32)
-c_ae = np.zeros(len(pos), dtype=np.float64)
-c_f_ae = np.zeros_like(c_pos_ae)
-c_e_ae = ctypes.c_double(0.0)
-assert d_noev._lib.kangd3_set_energy(d_noev._h, 0) == 0
-assert d_noev._lib.kangd3_compute(d_noev._h, len(c_pos_ae), c_pos_ae, c_types_ae, c_lat_ae, c_orig_ae, c_pbc_ae,
-                                  ctypes.byref(c_e_ae), c_f_ae, None, c_ae) == 0
-report("forces-only C call sets atom_energy NaN", 0.0 if np.isnan(c_ae).all() else 1.0, 0.5)
-
-# L2: empty input works on a fresh handle
-d_empty = D3("bj", "pbe", device=device)
-r_empty = d_empty.compute([], np.empty((0, 3)))
-report("fresh handle handles n=0", 0.0 if (r_empty["energy"] == 0.0 and r_empty["forces"].shape == (0, 3)) else 1.0, 0.5)
-
-# M1: coincident atoms raise RuntimeError instead of silent NaN
-pos_dup = pos.copy()
-pos_dup[1] = pos_dup[0]
-for label, bad_call in [
-    ("M1 coincident atoms", lambda: D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", device=device).compute(numbers, pos_dup, cell, pbc)),
-    ("M4 infinite cutoff", lambda: D3("bj", "pbe", cutoff=float("inf"), device=device)),
-    ("M4 NaN cell_width", lambda: D3("bj", "pbe", cell_width=float("nan"), device=device)),
-]:
-    try:
-        bad_call()
-        raised = False
+        d3.compute(numbers, pos, cell, pbc)
+        rejected = False
     except RuntimeError:
-        raised = True
-    report(f"rejects {label}", 0.0 if raised else 1.0, 0.5)
+        rejected = True
+    finally:
+        d3._types = good_types
+    report("out-of-range atom type is rejected", 0.0 if rejected else 1.0, 0.5)
 
-# L3: non-integer atomic numbers and invalid pbc flags raise ValueError
-for label, bad_val in [
-    ("fractional atomic number", lambda: D3("bj", "pbe", device=device).compute([6.7], np.zeros((1, 3)))),
-    ("boolean atomic number", lambda: D3("bj", "pbe", device=device).compute([True], np.zeros((1, 3)))),
-    ("invalid pbc=2", lambda: D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, device=device).compute(numbers, pos, cell, [2, 0, 0])),
-]:
+    # per-atom energies optional vs omitted, plus Python/C-API input validation
+    print(f"atom_energies & input validation ({device})")
+    r_ae = d3.compute(numbers, pos, cell, pbc, atom_energies=True)
+    report("atom_energies=False omits energies key", 0.0 if "energies" not in r else 1.0, 0.5)
+    report("atom_energies=True sums to total energy", abs(r_ae["energies"].sum() - r_ae["energy"]) / abs(r_ae["energy"]), 1e-12)
+
+    for label, fn in [
+        ("mismatched numbers length", lambda: d3.compute(numbers[:-1], pos, cell, pbc)),
+        ("bad positions shape", lambda: d3.compute(numbers[:1], np.array([0.0, 0.0, 0.0]), cell, pbc)),
+        ("bad pbc length", lambda: d3.compute(numbers, pos, cell, [True, False])),
+        ("bad cell shape", lambda: d3.compute(numbers, pos, np.zeros((2, 3)), True)),
+        ("non-finite position", lambda: d3.compute(numbers, np.where(np.arange(pos.size).reshape(pos.shape) == 0, np.nan, pos), cell, pbc)),
+    ]:
+        try:
+            fn()
+            bad_rejected = False
+        except ValueError:
+            bad_rejected = True
+        report(f"rejects {label}", 0.0 if bad_rejected else 1.0, 0.5)
+
+    c_types = d3._types(numbers)
+    c_pos = np.ascontiguousarray(pos, dtype=np.float64)
+    c_orig = np.zeros(3, dtype=np.float64)
+    c_pbc = np.array([1, 1, 1], dtype=np.int32)
+    c_e = ctypes.c_double(0.0)
+    c_f = np.zeros_like(c_pos)
+    for label, lat_bad, pbc_bad in [
+        ("singular C lattice", np.zeros((3, 3), dtype=np.float64), c_pbc),
+        ("NaN C lattice", np.full((3, 3), np.nan, dtype=np.float64), c_pbc),
+        ("invalid C pbc flag", np.ascontiguousarray(cell, dtype=np.float64), np.array([2, 1, 1], dtype=np.int32)),
+    ]:
+        rc_bad = d3._lib.kangd3_compute(d3._h, len(c_pos), c_pos, c_types, lat_bad, c_orig, pbc_bad, ctypes.byref(c_e), c_f, None, None)
+        report(f"C API rejects {label}", 0.0 if rc_bad != 0 else 1.0, 0.5)
+
+    bash_exe = shutil.which("bash")
+    if bash_exe:
+        with tempfile.TemporaryDirectory() as td:
+            lmp_dir = Path(td) / "lammps"
+            (lmp_dir / "src").mkdir(parents=True)
+            (lmp_dir / "cmake").mkdir(parents=True)
+            (lmp_dir / "src" / "pair.h").write_text("// stub\n")
+            cm = lmp_dir / "cmake" / "CMakeLists.txt"
+            orig_cm = 'file(GLOB ALL_SOURCES "${LAMMPS_SOURCE_DIR}/*.cu")\n'
+            cm.write_text(orig_cm)
+            subprocess.run([bash_exe, str(HERE.parent.parent / "install.sh"), str(lmp_dir)], check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            report("install.sh detects /*.cu glob", 0.0 if cm.read_text() == orig_cm else 1.0, 0.5)
+
+    # optional speed-ups: prune must not change anything, fast_math only the last digits
+    print("prune / fast_math against the reference path, prune no + math strict (cutoffs 30 / 15 A)")
+    for name, (numbers, pos, cell, pbc) in [("triclinic_small", struct_triclinic_small()),
+                                            ("interface_ppf", struct_interface(False)),
+                                            ("interface_ppp", struct_interface(True))]:
+        for prec, tol_fast in (("fp64", 1e-12), ("fp32", 2e-5)):
+            kw = dict(cutoff=rc, cn_cutoff=rcn, precision=prec, device=device, fast_math=False)
+            base = D3("bj", "pbe", prune=False, **kw).compute(numbers, pos, cell, pbc)
+            fmax = np.abs(base["forces"]).max()
+            for damping in ("bj", "original"):
+                b = base if damping == "bj" else D3(damping, "pbe", prune=False, **kw).compute(numbers, pos, cell, pbc)
+                r = D3(damping, "pbe", prune=True, **kw).compute(numbers, pos, cell, pbc)
+                report(f"{name} {prec} {damping} prune: max |dF| (must be 0)", np.abs(r["forces"] - b["forces"]).max(), 1e-300)
+                report(f"{name} {prec} {damping} prune: |dE| (must be 0)", abs(r["energy"] - b["energy"]), 1e-300)
+            kw["fast_math"] = True
+            r = D3("bj", "pbe", prune=True, **kw).compute(numbers, pos, cell, pbc)
+            report(f"{name} {prec} bj fast_math: max |dF| / max |F|", np.abs(r["forces"] - base["forces"]).max() / fmax, tol_fast)
+            report(f"{name} {prec} bj fast_math: |dE| / |E|", abs(r["energy"] - base["energy"]) / abs(base["energy"]), tol_fast)
+
+    if device == "gpu":
+        numbers, pos, cell, pbc = struct_interface(True)
+        for prec in ("fp64", "fp32"):
+            d_sw = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision=prec, device="cpu")
+            r_cpu = d_sw.compute(numbers, pos, cell, pbc)
+            rc_sw = d_sw._lib.kangd3_set_options(d_sw._h, int(prec == "fp64"), 2, 0, 0.0, 1)
+            if rc_sw != 0:
+                raise RuntimeError(d_sw._lib.kangd3_error(d_sw._h).decode())
+            r_gpu = d_sw.compute(numbers, pos, cell, pbc)
+            tol_sw = 1e-12 if prec == "fp64" else 1e-5
+            report(f"CPU->GPU handle switch ({prec}): |dE|/|E|", abs(r_gpu["energy"] - r_cpu["energy"]) / abs(r_cpu["energy"]), tol_sw)
+            report(f"CPU->GPU handle switch ({prec}): max |dF|", np.abs(r_gpu["forces"] - r_cpu["forces"]).max(), tol_sw)
+        ref = D3("bj", "pbe", precision="fp64", kernel="thread").compute(numbers, pos, cell, pbc)
+        print("gpu: interface_ppp (1,002 atoms), default cutoffs, against fp64 one thread per atom")
+        for tpa in (2, 8, 32, 128, 256, 512):
+            r = D3("bj", "pbe", precision="fp64", threads_per_atom=tpa).compute(numbers, pos, cell, pbc)
+            report(f"fp64 threads_per_atom {tpa}: max |dF| (eV/A)", np.abs(r["forces"] - ref["forces"]).max(), 1e-10)
+        d = D3("bj", "pbe")
+        r = d.compute(numbers, pos, cell, pbc)
+        report(f"fp32 auto ({d.threads_per_atom} threads/atom): max |dF| (eV/A)", np.abs(r["forces"] - ref["forces"]).max(), 1e-5)
+        report("fp32 auto: |dE| per atom (eV)", abs(r["energy"] - ref["energy"]) / len(numbers), 1e-6)
+
+        # CUDA device switching check (H2): test multi-GPU switch if >= 2 GPUs, and round-trip otherwise
+        try:
+            cudart = ctypes.CDLL("libcudart.so")
+            ndev = ctypes.c_int(0)
+            if cudart.cudaGetDeviceCount(ctypes.byref(ndev)) == 0 and ndev.value >= 1:
+                d_dev = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", device="gpu")
+                r_dev0 = d_dev.compute(numbers, pos, cell, pbc)
+                target = 1 if ndev.value >= 2 else 0
+                if cudart.cudaSetDevice(target) == 0:
+                    r_dev1 = d_dev.compute(numbers, pos, cell, pbc)
+                    cudart.cudaSetDevice(0)
+                    report(f"CUDA device {target} switch: |dE|/|E|", abs(r_dev1["energy"] - r_dev0["energy"]) / abs(r_dev0["energy"]), 1e-12)
+                    report(f"CUDA device {target} switch: max |dF|", np.abs(r_dev1["forces"] - r_dev0["forces"]).max(), 1e-12)
+        except OSError:
+            pass
+
+    # Audit regression checks (H1, M1, M2, M4, L1-L5, M10/M11)
+    print(f"audit regression checks ({device})")
+    # H1: copy/deepcopy creates independent handles
+    d_orig = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", device=device)
+    d_shallow = copy.copy(d_orig)
+    d_deep = copy.deepcopy(d_orig)
+    r_orig = d_orig.compute(numbers, pos, cell, pbc)
+    del d_orig
+    r_sh = d_shallow.compute(numbers, pos, cell, pbc)
+    r_dp = d_deep.compute(numbers, pos, cell, pbc)
+    report("copy.copy survives original del", abs(r_sh["energy"] - r_orig["energy"]), 1e-12)
+    report("copy.deepcopy survives original del", abs(r_dp["energy"] - r_orig["energy"]), 1e-12)
+
+    # L1: forces-only C call fills requested atom_energy buffer with NaNs
+    d_noev = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", device=device)
+    c_types_ae = d_noev._types(numbers)
+    c_pos_ae = np.ascontiguousarray(pos, dtype=np.float64)
+    c_lat_ae = np.ascontiguousarray(cell, dtype=np.float64)
+    c_orig_ae = np.zeros(3, dtype=np.float64)
+    c_pbc_ae = np.array([1, 1, 1], dtype=np.int32)
+    c_ae = np.zeros(len(pos), dtype=np.float64)
+    c_f_ae = np.zeros_like(c_pos_ae)
+    c_e_ae = ctypes.c_double(0.0)
+    assert d_noev._lib.kangd3_set_energy(d_noev._h, 0) == 0
+    assert d_noev._lib.kangd3_compute(d_noev._h, len(c_pos_ae), c_pos_ae, c_types_ae, c_lat_ae, c_orig_ae, c_pbc_ae,
+                                      ctypes.byref(c_e_ae), c_f_ae, None, c_ae) == 0
+    report("forces-only C call sets atom_energy NaN", 0.0 if np.isnan(c_ae).all() else 1.0, 0.5)
+
+    # L2: empty input works on a fresh handle
+    d_empty = D3("bj", "pbe", device=device)
+    r_empty = d_empty.compute([], np.empty((0, 3)))
+    report("fresh handle handles n=0", 0.0 if (r_empty["energy"] == 0.0 and r_empty["forces"].shape == (0, 3)) else 1.0, 0.5)
+
+    # M1: coincident atoms raise RuntimeError instead of silent NaN
+    pos_dup = pos.copy()
+    pos_dup[1] = pos_dup[0]
+    for label, bad_call in [
+        ("M1 coincident atoms", lambda: D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", device=device).compute(numbers, pos_dup, cell, pbc)),
+        ("M4 infinite cutoff", lambda: D3("bj", "pbe", cutoff=float("inf"), device=device)),
+        ("M4 NaN cell_width", lambda: D3("bj", "pbe", cell_width=float("nan"), device=device)),
+    ]:
+        try:
+            bad_call()
+            raised = False
+        except RuntimeError:
+            raised = True
+        report(f"rejects {label}", 0.0 if raised else 1.0, 0.5)
+
+    # L3: non-integer atomic numbers and invalid pbc flags raise ValueError
+    for label, bad_val in [
+        ("fractional atomic number", lambda: D3("bj", "pbe", device=device).compute([6.7], np.zeros((1, 3)))),
+        ("boolean atomic number", lambda: D3("bj", "pbe", device=device).compute([True], np.zeros((1, 3)))),
+        ("invalid pbc=2", lambda: D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, device=device).compute(numbers, pos, cell, [2, 0, 0])),
+    ]:
+        try:
+            bad_val()
+            raised_v = False
+        except ValueError:
+            raised_v = True
+        report(f"rejects {label}", 0.0 if raised_v else 1.0, 0.5)
+
+    # L4: explicit missing library path fails fast with OSError
     try:
-        bad_val()
-        raised_v = False
-    except ValueError:
-        raised_v = True
-    report(f"rejects {label}", 0.0 if raised_v else 1.0, 0.5)
+        D3(library="/nonexistent/libkangd3_missing.so")
+        missing_failed = False
+    except OSError:
+        missing_failed = True
+    report("explicit missing library raises OSError", 0.0 if missing_failed else 1.0, 0.5)
 
-# L4: explicit missing library path fails fast with OSError
-try:
-    D3(library="/nonexistent/libkangd3_missing.so")
-    missing_failed = False
-except OSError:
-    missing_failed = True
-report("explicit missing library raises OSError", 0.0 if missing_failed else 1.0, 0.5)
+    # M2: fp32 fast_math=True does not drop long-range dimer (400 A, cutoff 450 A)
+    dimer_pos = np.array([[0.0, 0.0, 0.0], [400.0, 0.0, 0.0]])
+    dimer_nums = np.array([6, 6], dtype=np.int32)
+    e_strict = D3("bj", "pbe", cutoff=450.0, cn_cutoff=20.0, precision="fp32", fast_math=False, device=device).compute(dimer_nums, dimer_pos)["energy"]
+    e_fast = D3("bj", "pbe", cutoff=450.0, cn_cutoff=20.0, precision="fp32", fast_math=True, device=device).compute(dimer_nums, dimer_pos)["energy"]
+    report("fp32 fast_math long-range dimer |dE|/|E|", abs(e_fast - e_strict) / abs(e_strict) if e_fast != 0.0 else 1.0, 1e-5)
 
-# M2: fp32 fast_math=True does not drop long-range dimer (400 A, cutoff 450 A)
-dimer_pos = np.array([[0.0, 0.0, 0.0], [400.0, 0.0, 0.0]])
-dimer_nums = np.array([6, 6], dtype=np.int32)
-e_strict = D3("bj", "pbe", cutoff=450.0, cn_cutoff=20.0, precision="fp32", fast_math=False, device=device).compute(dimer_nums, dimer_pos)["energy"]
-e_fast = D3("bj", "pbe", cutoff=450.0, cn_cutoff=20.0, precision="fp32", fast_math=True, device=device).compute(dimer_nums, dimer_pos)["energy"]
-report("fp32 fast_math long-range dimer |dE|/|E|", abs(e_fast - e_strict) / abs(e_strict) if e_fast != 0.0 else 1.0, 1e-5)
+    # L5: 2D periodic slab with zero vacuum cell vector matches padded cell
+    s_num, s_pos, s_cell, s_pbc = struct_interface(False)
+    s_cell_zero = s_cell.copy()
+    s_cell_zero[2] = 0.0
+    r_pad = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", device=device).compute(s_num, s_pos, s_cell, s_pbc)
+    r_zero = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", device=device).compute(s_num, s_pos, s_cell_zero, s_pbc)
+    report("2D slab zero vacuum vector |dE|", abs(r_zero["energy"] - r_pad["energy"]), 1e-12)
+    report("2D slab zero vacuum vector max |dF|", np.abs(r_zero["forces"] - r_pad["forces"]).max(), 1e-12)
 
-# L5: 2D periodic slab with zero vacuum cell vector matches padded cell
-s_num, s_pos, s_cell, s_pbc = struct_interface(False)
-s_cell_zero = s_cell.copy()
-s_cell_zero[2] = 0.0
-r_pad = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", device=device).compute(s_num, s_pos, s_cell, s_pbc)
-r_zero = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", device=device).compute(s_num, s_pos, s_cell_zero, s_pbc)
-report("2D slab zero vacuum vector |dE|", abs(r_zero["energy"] - r_pad["energy"]), 1e-12)
-report("2D slab zero vacuum vector max |dF|", np.abs(r_zero["forces"] - r_pad["forces"]).max(), 1e-12)
+    # M10/M11: install.sh ignores unrelated examples/*.cu globs and fails when cp fails
+    if bash_exe:
+        with tempfile.TemporaryDirectory() as td:
+            lmp_ex = Path(td) / "lmp_ex"
+            (lmp_ex / "src").mkdir(parents=True)
+            (lmp_ex / "cmake").mkdir(parents=True)
+            (lmp_ex / "src" / "pair.h").write_text("// stub\n")
+            cm_ex = lmp_ex / "cmake" / "CMakeLists.txt"
+            cm_ex.write_text('file(GLOB EX_SOURCES "examples/*.cu")\n')
+            subprocess.run([bash_exe, str(HERE.parent.parent / "install.sh"), str(lmp_ex)], check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            report("install.sh ignores examples/*.cu glob", 0.0 if "pair_d3_kang.cu" in cm_ex.read_text() else 1.0, 0.5)
+            cm_gpu = lmp_ex / "cmake" / "CMakeLists.txt"
+            cm_gpu.write_text('file(GLOB GPU_SRCS "${LAMMPS_SOURCE_DIR}/GPU/*.cu")\n')
+            subprocess.run([bash_exe, str(HERE.parent.parent / "install.sh"), str(lmp_ex)], check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            report("install.sh ignores GPU/*.cu subdir glob", 0.0 if "pair_d3_kang.cu" in cm_gpu.read_text() else 1.0, 0.5)
+            if sys.platform != "win32" and os.geteuid() != 0:
+                (lmp_ex / "src" / "pair_d3_kang.cu").write_text("// stale\n")
+                os.chmod(lmp_ex / "src" / "pair_d3_kang.cu", 0o444)
+                rc_ro = subprocess.run([bash_exe, str(HERE.parent.parent / "install.sh"), str(lmp_ex)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT).returncode
+                report("install.sh aborts when cp fails", 0.0 if rc_ro != 0 else 1.0, 0.5)
 
-# M10/M11: install.sh ignores unrelated examples/*.cu globs and fails when cp fails
-if bash_exe:
-    with tempfile.TemporaryDirectory() as td:
-        lmp_ex = Path(td) / "lmp_ex"
-        (lmp_ex / "src").mkdir(parents=True)
-        (lmp_ex / "cmake").mkdir(parents=True)
-        (lmp_ex / "src" / "pair.h").write_text("// stub\n")
-        cm_ex = lmp_ex / "cmake" / "CMakeLists.txt"
-        cm_ex.write_text('file(GLOB EX_SOURCES "examples/*.cu")\n')
-        subprocess.run([bash_exe, str(HERE.parent.parent / "install.sh"), str(lmp_ex)], check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        report("install.sh ignores examples/*.cu glob", 0.0 if "pair_d3_kang.cu" in cm_ex.read_text() else 1.0, 0.5)
-        if sys.platform != "win32" and os.geteuid() != 0:
-            (lmp_ex / "src" / "pair_d3_kang.cu").write_text("// stale\n")
-            os.chmod(lmp_ex / "src" / "pair_d3_kang.cu", 0o444)
-            rc_ro = subprocess.run([bash_exe, str(HERE.parent.parent / "install.sh"), str(lmp_ex)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT).returncode
-            report("install.sh aborts when cp fails", 0.0 if rc_ro != 0 else 1.0, 0.5)
+    return ok
 
-print("ALL PASS" if ok else "SOME CHECKS FAILED")
-sys.exit(0 if ok else 1)
+
+def test_kangd3():
+    assert run_suite(os.environ.get("KANGD3_TEST_DEVICE", "cpu"))
+
+
+if __name__ == "__main__":
+    dev = sys.argv[1] if len(sys.argv) > 1 else "gpu"
+    if dev not in ("cpu", "gpu"):
+        raise SystemExit(f"usage: {sys.argv[0]} [cpu|gpu]")
+    ok_all = run_suite(dev)
+    print("ALL PASS" if ok_all else "SOME CHECKS FAILED")
+    sys.exit(0 if ok_all else 1)

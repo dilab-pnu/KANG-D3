@@ -59,7 +59,7 @@ set_source_files_properties(${{LAMMPS_SOURCE_DIR}}/pair_d3_kang.cu
 p.write_text(s.replace(anchor, anchor + '\n' + block))
 PY
     echo "CMakeLists.txt: added pair_d3_kang.cu after the SevenNet GPU D3 block (backup: $CM.bak_kangd3)."
-elif grep -qE '\$\{LAMMPS_SOURCE_DIR\}[^)]*(\]\*\.cu|/\*\.cu)"?\)' "$CM"; then
+elif grep -qE '\$\{LAMMPS_SOURCE_DIR\}(/\*\.cu|/[^/)]*\]\*\.cu)"?\)' "$CM"; then
     echo "CMakeLists.txt globs src/*.cu: nothing to add."
 else
     cp "$CM" "$CM.bak_kangd3"
