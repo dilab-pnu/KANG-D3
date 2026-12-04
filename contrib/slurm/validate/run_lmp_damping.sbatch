@@ -8,12 +8,12 @@
 #SBATCH --output=%x.%j.out
 #SBATCH --error=%x.%j.err
 # Smoke test: pair d3/kang with original / bj / zerom / bjm inside LAMMPS (fp32 only, RTX 4090) against
-# simple-dftd3 on examples/slab_pe.data (PBE, cutoffs 50.2 / 20.0 A).
+# simple-dftd3 on examples/al_alkane.data (PBE, cutoffs 50.2 / 20.0 A).
 cd "${SLURM_SUBMIT_DIR:?}"
 here=$(pwd -P); repo=$(cd "$here/../../.." && pwd -P)
 source "${KANGD3_SITE:-$here/../site.sh}"
 source "$here/env_d3only.sh"
-data="$repo/examples/slab_pe.data"
+data="$repo/examples/al_alkane.data"
 out="$repo/results/lmp_damping_${SLURM_JOB_ID}.txt"; mkdir -p "$repo/results"
 tmp=$(mktemp -d); cd "$tmp"
 {

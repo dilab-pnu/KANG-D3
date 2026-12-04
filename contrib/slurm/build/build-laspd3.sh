@@ -1,7 +1,7 @@
 #!/bin/bash
 # Fetch and build LASP-D3 (https://github.com/LipidL/LASP-D3, MIT License; Luo, Shang, Liu,
 # J. Chem. Theory Comput. 22, 4149 (2026)) as a shared library for the Python comparison
-# (contrib/compare/compare_d3.py, implementation "lasp_d3").
+# (contrib/bench_v010/suite_b_python_2body.py, implementation "lasp_d3").
 #   bash contrib/slurm/build/build-laspd3.sh ARCH        e.g. sm89
 # Only the three CUDA sources of the library are compiled (no Fortran/C++ example programs).
 # Result: $KANGD3_IF/external/LASP-D3/libd3.so  -> export LASPD3_LIB=<that path>

@@ -21,7 +21,8 @@ from pathlib import Path
 
 import numpy as np
 
-__all__ = ["D3", "KangD3Calculator", "load_library"]
+__version__ = "0.1.0"
+__all__ = ["D3", "KangD3Calculator", "load_library", "__version__"]
 
 _KERNELS = {"thread": 0, "block": 1, "auto": 2}
 _lib = None
@@ -83,10 +84,16 @@ def load_library(path=None):
     global _lib
     if path is not None:
         return _configure_lib(ctypes.CDLL(os.fspath(path)))
+    env_lib = os.environ.get("KANGD3_LIB")
+    if env_lib:
+        try:
+            return _configure_lib(ctypes.CDLL(env_lib))
+        except OSError as e:
+            raise OSError(f"Failed to load library from KANGD3_LIB={env_lib!r}: {e}") from e
     if _lib is not None:
         return _lib
     lib_names = _platform_lib_names()
-    candidates = [os.environ.get("KANGD3_LIB"), *(str(Path(__file__).with_name(n)) for n in lib_names), *lib_names]
+    candidates = [*(str(Path(__file__).with_name(n)) for n in lib_names), *lib_names]
     errors = []
     for c in candidates:
         if not c:
@@ -103,17 +110,47 @@ def load_library(path=None):
     return lib
 
 
+def _parse_bool(val, name):
+    if isinstance(val, (bool, np.bool_)):
+        return bool(val)
+    if isinstance(val, (int, np.integer)) and val in (0, 1):
+        return bool(val)
+    if isinstance(val, str):
+        s = val.strip().lower()
+        if s in ("on", "yes", "true", "1"):
+            return True
+        if s in ("off", "no", "false", "0"):
+            return False
+    raise ValueError(f"{name} must be bool, 0/1, or 'on'/'off', got {val!r}")
+
+
+def _parse_prune(prune):
+    if prune == "auto":
+        return 2
+    if isinstance(prune, (bool, np.bool_)):
+        return int(prune)
+    if isinstance(prune, (int, np.integer)) and prune in (0, 1):
+        return int(prune)
+    if isinstance(prune, str):
+        val = prune.strip().lower()
+        if val in ("on", "yes", "true"):
+            return 1
+        if val in ("off", "no", "false"):
+            return 0
+    raise ValueError(f"prune must be 'auto', bool, or 'on'/'off', got {prune!r}")
+
+
 class D3:
-    """DFT-D3 (two-body) on the GPU.
+    """DFT-D3 (two-body and optional three-body ATM) on the GPU.
 
     damping: "bj", "original" (zero damping), "bjm" or "zerom" (modified damping, D3M); functional: e.g. "pbe";
     cutoff, cn_cutoff: Angstrom (defaults 50.2 and 20.0 as in VASP);
     precision: "fp32" or "fp64"; kernel: "auto", "block" or "thread";
     threads_per_atom: 0 (from kernel) or 1, 2, ..., 512; device: "gpu" or "cpu" (same code on
     the host, slow, for checks); timing: accumulate per-stage times (see .timing());
-    prune: skip neighbor cells out of range of each atom (same results); fast_math: BJ pair
-    term without sqrt (results change in the last digits). Both are on by default;
-    atm: add the three-body (ATM) term, s9 = 1, with cutoff rcut3 (Angstrom, default 21.1670904, must not exceed cn_cutoff).
+    prune: skip neighbor cells out of range of each atom ("auto" by default: on unless autotuned off);
+    fast_math: BJ pair term without sqrt (results change in the last digits, True by default);
+    atm: add the three-body (ATM) term, s9 = 1, with cutoff rcut3 (Angstrom, default min(21.1670904, cn_cutoff), i.e. 20.0 at default cn_cutoff, must not exceed cn_cutoff).
     """
 
     def __init__(self, damping="bj", functional="pbe", cutoff=50.2, cn_cutoff=20.0, precision="fp32",
@@ -127,14 +164,31 @@ class D3:
             raise ValueError("kernel must be auto, block or thread")
         if device not in ("gpu", "cpu"):
             raise ValueError("device must be gpu or cpu")
+        if not isinstance(threads_per_atom, (int, np.integer)) or isinstance(threads_per_atom, (bool, np.bool_)):
+            raise ValueError(f"threads_per_atom must be an integer (0 or 1..512), got {threads_per_atom!r}")
+        tpa = int(threads_per_atom)
+        prune_code = _parse_prune(prune)
+        fast_math_on = _parse_bool(fast_math, "fast_math")
+        timing_on = _parse_bool(timing, "timing")
+        atm_on = _parse_bool(atm, "atm")
+        if rcut3 is not None:
+            if not atm_on:
+                raise ValueError("rcut3 cannot be set when atm=False")
+            r3 = float(rcut3)
+            if not np.isfinite(r3) or r3 <= 0.0:
+                raise ValueError("rcut3 must be finite and positive")
+            if r3 > float(cn_cutoff) * (1.0 + 1e-12):
+                raise ValueError(f"rcut3 ({r3}) must not exceed cn_cutoff ({cn_cutoff})")
+        else:
+            r3 = 0.0
         self._h = None
         self._init_kwargs = dict(
             damping=damping, functional=functional, cutoff=cutoff, cn_cutoff=cn_cutoff, precision=precision,
-            kernel=kernel, threads_per_atom=threads_per_atom, cell_width=cell_width, device=device,
-            timing=timing, library=library, prune=prune, fast_math=fast_math, atm=atm, rcut3=rcut3,
+            kernel=kernel, threads_per_atom=tpa, cell_width=cell_width, device=device,
+            timing=timing_on, library=library, prune=prune, fast_math=fast_math_on, atm=atm_on, rcut3=rcut3,
         )
         self._lib = load_library(library)
-        if atm and not hasattr(self._lib, "kangd3_set_atm"):
+        if atm_on and not hasattr(self._lib, "kangd3_set_atm"):
             raise RuntimeError("loaded libkangd3 library is too old for atm=True")
         self._h = self._lib.kangd3_new()
         if not self._h:
@@ -142,11 +196,11 @@ class D3:
         self._check(self._lib.kangd3_set_method(self._h, damping.lower().encode(), functional.lower().encode()))
         self._check(self._lib.kangd3_set_cutoffs(self._h, float(cutoff), float(cn_cutoff)))
         self._check(self._lib.kangd3_set_options(self._h, int(precision == "fp64"), _KERNELS[kernel],
-                                                 int(threads_per_atom), float(cell_width), int(device == "gpu")))
-        self._check(self._lib.kangd3_set_tuning(self._h, 2 if prune == "auto" else int(bool(prune)), int(bool(fast_math))))
-        self._check(self._lib.kangd3_set_timing(self._h, int(bool(timing))))
-        if atm:
-            self._check(self._lib.kangd3_set_atm(self._h, 1, float(rcut3) if rcut3 else 0.0))
+                                                 tpa, float(cell_width), int(device == "gpu")))
+        self._check(self._lib.kangd3_set_tuning(self._h, prune_code, int(fast_math_on)))
+        self._check(self._lib.kangd3_set_timing(self._h, int(timing_on)))
+        if atm_on:
+            self._check(self._lib.kangd3_set_atm(self._h, 1, r3))
         self._elements = None
         self._type_of = None
 
@@ -238,14 +292,23 @@ class D3:
                     v0 = lat[per_idx[0]]
                     v0n = np.linalg.norm(v0)
                     if v0n >= 1e-8:
-                        e0 = v0 / v0n
-                        trial = np.eye(3)[int(np.argmin(np.abs(e0)))]
-                        e1 = np.cross(e0, trial)
-                        e1 /= np.linalg.norm(e1)
-                        e2 = np.cross(e0, e1)
-                        for axis, cand in zip(non_idx, (e1, e2)):
-                            if np.linalg.norm(lat[axis]) < 1e-8:
-                                lat[axis] = cand
+                        a0, a1 = non_idx
+                        n0 = np.linalg.norm(lat[a0]) < 1e-8
+                        n1 = np.linalg.norm(lat[a1]) < 1e-8
+                        if n0 and n1:
+                            e0 = v0 / v0n
+                            trial = np.eye(3)[int(np.argmin(np.abs(e0)))]
+                            e1 = np.cross(e0, trial)
+                            e1 /= np.linalg.norm(e1)
+                            lat[a0] = e1
+                            lat[a1] = np.cross(e0, e1)
+                        elif n0 != n1:
+                            a_mis = a0 if n0 else a1
+                            a_sup = a1 if n0 else a0
+                            cross_v = np.cross(v0, lat[a_sup])
+                            cn = np.linalg.norm(cross_v)
+                            if cn >= 1e-8:
+                                lat[a_mis] = cross_v / cn
         margin = 1.0
         if abs(np.linalg.det(lat)) < 1e-8:
             if pbc.any():
@@ -272,7 +335,9 @@ class D3:
         virial [6] (eV, xx yy zz xy xz yz, sum of r (x) f), stress [6] (eV/A^3, ASE Voigt order
         xx yy zz yz xz xy; only for 3D periodic systems) and optionally energies [n].
         energy=False: forces only (faster); energy, virial and stress are NaN."""
-        want = bool(energy or atom_energies)
+        energy_on = _parse_bool(energy, "energy")
+        atom_energies_on = _parse_bool(atom_energies, "atom_energies")
+        want = bool(energy_on or atom_energies_on)
         if getattr(self, "_energy_on", True) != want:
             if not hasattr(self._lib, "kangd3_set_energy"):
                 raise RuntimeError("loaded libkangd3 library is too old for energy=False")
@@ -291,7 +356,7 @@ class D3:
         e = ctypes.c_double(0.0)
         forces = np.zeros((n, 3))
         virial = np.zeros(6)
-        energies = np.zeros(n) if atom_energies else None
+        energies = np.zeros(n) if atom_energies_on else None
         self._check(self._lib.kangd3_compute(self._h, n, pos, types, np.ascontiguousarray(lat), np.ascontiguousarray(origin),
                                              pbcv.astype(np.int32), ctypes.byref(e), forces, virial, energies))
         out = {"energy": e.value, "forces": forces, "virial": virial}
@@ -299,7 +364,7 @@ class D3:
             vol = abs(np.linalg.det(lat))
             xx, yy, zz, xy, xz, yz = virial
             out["stress"] = -np.array([xx, yy, zz, yz, xz, xy]) / vol
-        if atom_energies:
+        if atom_energies_on:
             out["energies"] = energies
         return out
 

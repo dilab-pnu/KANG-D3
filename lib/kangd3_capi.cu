@@ -78,6 +78,8 @@ int kangd3_set_cutoffs(kangd3_calc *c, double cutoff, double cn_cutoff) {
 
 int kangd3_set_options(kangd3_calc *c, int fp64, int kernel, int threads_per_atom, double cell_width, int use_gpu) {
     return guarded(c, [&] {
+        if ((fp64 != 0 && fp64 != 1) || (use_gpu != 0 && use_gpu != 1))
+            throw std::runtime_error("fp64 and use_gpu must be 0 or 1");
         if (kernel < 0 || kernel > 2) throw std::runtime_error("kernel must be 0 (thread), 1 (block) or 2 (auto)");
         const int t = threads_per_atom;
         if (t != 0 && (t < 1 || t > KANGD3_MAX_TPA || (t & (t - 1)) != 0))
@@ -102,13 +104,14 @@ int kangd3_set_atm(kangd3_calc *c, int on, double rcut3) {
     return guarded(c, [&] {
         if (!std::isfinite(rcut3)) throw std::runtime_error("rcut3 must be finite");
         c->eng.atm = on != 0;
-        c->rcut3 = rcut3;
+        c->rcut3 = (rcut3 > 0.0) ? rcut3 : 0.0;
         c->eng.reset_tuning();
     });
 }
 
 int kangd3_set_tuning(kangd3_calc *c, int prune, int fast_math) {
     return guarded(c, [&] {
+        if (prune < 0 || prune > 2) throw std::runtime_error("prune must be 0, 1, or 2");
         c->eng.prune = (prune == 2) ? 2 : (prune != 0);
         c->eng.fast_math = fast_math != 0;
         c->eng.reset_tuning();

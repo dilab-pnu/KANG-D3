@@ -11,7 +11,7 @@
 set -o pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 repo=$(cd "$here/../../.." && pwd -P)
-data=$(realpath "${1:-$repo/examples/slab_pe.data}")
+data=$(realpath "${1:-$repo/examples/al_alkane.data}")
 elems=${ELEMS:-Al C H}
 damp=${DAMP:-damp_bj}
 dt=${DT:-0.001}

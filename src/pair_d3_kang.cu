@@ -7,7 +7,7 @@
    (Pusan National University), polar2251@pusan.ac.kr
    KANG-D3: Kernel-Accelerated, N-linear GPU DFT-D3, https://github.com/polar2251/KANG-D3
 
-   pair_style d3/kang : DFT-D3 two-body dispersion on one GPU with a cell list.
+   pair_style d3/kang : DFT-D3 two-body and optional three-body (ATM) dispersion on one GPU with a cell list.
 
    The physics is in d3_kang_core.h, the CUDA kernels and device buffers in d3_kang_gpu.cuh
    (shared with the standalone library in lib/). This file only connects them to LAMMPS:
@@ -125,12 +125,16 @@ void PairD3Kang::allocate() {
      cutoff      : dispersion cutoff in Angstrom (default 50.2, as VDW_RADIUS in VASP)
      cn_cutoff   : coordination-number cutoff in Angstrom (default 20.0, as VDW_CNRADIUS in VASP)
      precision   : fp32 (default) or fp64
-     kernel      : auto (default): threads per atom (1 to 512) measured on the first calls:
-                   candidates around the value that just fills the GPU are timed, the fastest is kept;
+     kernel      : auto (default): threads per atom (1 to 512) measured on the first calls via
+                   dual-anchor step expansion (seeds around b_low = occupancy-limited resident
+                   threads, expanding to {b_low/4, b_low/2, b_low, b_high, 2*b_high} when hardware
+                   SM capacity b_high > 2*b_low in low-occupancy regimes such as fp64, then stepping
+                   outward by 2x or 1/2x while improving by >= 2 %);
                    block: 128 threads per atom; thread: 1 thread per atom
      threads_per_atom : fix the number of threads per atom (1, 2, 4, ..., 512); overrides kernel
-     cell        : target cell width in Angstrom (default: with kernel auto, 0.5 / 0.4 / 0.25 x CN cutoff
-                   are timed on the first calls and the fastest is kept; otherwise half of the CN cutoff)
+     cell        : target cell width in Angstrom (default: with kernel auto, {0.5, 0.4, 0.25} x
+                   max(cn_cutoff, 0.421637 * cutoff) are timed and the fastest is kept;
+                   otherwise 0.5 x max(cn_cutoff, 0.421637 * cutoff), i.e. half the CN cutoff at defaults)
      prune       : auto (default), yes or no: skip neighbor cells out of range of each atom (same results);
                    auto = yes, but kernel auto times it off and on and keeps the faster
      retune      : yes (default) or no: kernel auto measures again when the time per call drifts by 15 %

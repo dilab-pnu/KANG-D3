@@ -15,7 +15,7 @@ set -o pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 repo=$(cd "$here/../../.." && pwd -P)
 engine=${1:?usage: run_validate.sh mliap|sym [data file]}
-data=$(realpath "${2:-$here/../../../examples/slab_pe.data}")
+data=$(realpath "${2:-$here/../../../examples/al_alkane.data}")
 elems=${ELEMS:-Al C H}
 damp=${DAMP:-damp_bj}
 dt=${DT:-0.001}

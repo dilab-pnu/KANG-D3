@@ -4,6 +4,7 @@
 
 - **K**ernel-**A**ccelerated: 계산 전체가 전용 CUDA 커널에서 실행. 커널 변형과 원자당 스레드 수를 직접 재서 선택
 - **N**-linear **G**PU: 계산량과 2체 GPU 메모리가 원자 수 N에 비례
+- **버전**: `0.1.0` (배포 준비 브랜치; 통합 `v0.1.0` Suites A–E 요약 표·그림은 실행 완료 후 반영 예정)
 
 [English README](README.md)
 
@@ -71,7 +72,7 @@
 | NVIDIA GPU | compute capability 7.0 이상 (Volta 이후; RTX A6000 `86`, RTX 4090 `89`, RTX PRO 6000 Blackwell `120` 검증) |
 | CUDA Toolkit (`nvcc`) | 12.8 / 13.0 (11.8 이상 지원) |
 | C++17 컴파일러 · CMake | GCC 9 이상 (테스트: GCC 12.1.1), CMake 3.18 이상 |
-| Python (`kangd3` / ASE용) | Python 3.8 이상, `numpy >= 1.20` (`ase >= 3.22` 선택) |
+| Python (`kangd3` / ASE용) | Python 3.9 이상, `numpy >= 1.20` (`ase >= 3.22` 선택) |
 | LAMMPS (`pair_style d3/kang`용) | CMake 빌드 지원 버전 (테스트: `stable 2026-09-30`), `units metal`, `atom_style molecular` 예제 실행 시 `-D PKG_MOLECULE=ON` |
 
 ## 설치 방법
@@ -253,9 +254,9 @@ damping 이름을 `zero`가 아니라 `original`로 한 것은, `zero`가 LAMMPS
 
 | 파일 | 원자 | 셀 (Å) | 종류 |
 |---|---|---|---|
-| `slab_pe.data` | 440 | 11.455 × 14.881 × 160 | 1 Al, 2 C, 3 H (Al(111) 6층 = molecule 0, MD에서 고정; 위에 비정질 폴리에틸렌) |
-| `water85.data` | 255 | 13.66 정육면체 | 1 O, 2 H (H2O 85개, 0.997 g/cc) |
-| `hea_fcc_n4_256.data` | 256 | 14.4 정육면체 | 1 Cr, 2 Mn, 3 Fe, 4 Co, 5 Ni (fcc, a = 3.60 Å) |
+| `al_alkane.data` | 440 | 11.455 × 14.881 × 160 | 1 Al, 2 C, 3 H (Al(111) 6층 = molecule 0, MD에서 고정; 위에 비정질 알케인 사슬) |
+| `water.data` | 255 | 13.66 정육면체 | 1 O, 2 H (H2O 85개, 0.997 g/cc) |
+| `hea.data` | 256 | 14.4 정육면체 | 1 Cr, 2 Mn, 3 Fe, 4 Co, 5 Ni (fcc, a = 3.60 Å) |
 
 ## 최적화
 
@@ -266,7 +267,7 @@ damping 이름을 `zero`가 아니라 `original`로 한 것은, `zero`가 LAMMPS
 |---|---|---|
 | `kernel` | `auto`(원자당 스레드 수 튜닝), `block`(128), `thread`(1) | `auto` |
 | `threads_per_atom` | 고정값, 1, 2, 4, ..., 512. `kernel`보다 우선 | |
-| `cell` | 셀 너비, Å | `kernel auto`면 튜닝, 아니면 0.5 × `cn_cutoff` |
+| `cell` | 셀 너비, Å | `kernel auto`면 튜닝, 아니면 `0.5 × max(cn_cutoff, 0.421637 × cutoff)` |
 | `prune` | `yes`, `no`, `auto`: 범위 밖 셀 건너뛰기 (결과 같음) | `auto` |
 | `retune` | `yes`, `no`: 속도가 변하면 다시 측정 | `yes` |
 | `math` | `fast`, `strict`: BJ 항에서 sqrt 생략 (fp32 마지막 자리) | `fast` |
@@ -275,16 +276,16 @@ damping 이름을 `zero`가 아니라 `original`로 한 것은, `zero`가 LAMMPS
 
 ### 자동 튜닝
 
-`kernel auto`는 처음 호출들에서 후보를 재서 가장 빠른 것을 쓴다.
+`kernel auto`는 초기 실제 호출들에서 이중 기준 단계 확장(dual-anchor step expansion)으로 후보를 측정해 가장 빠른 구성을 유지한다.
 
 | 설정 | 후보 |
 |---|---|
-| 원자당 스레드 수 (와 커널 변형) | GPU를 채우는 값과 ÷4 … ×1 (1~512) |
-| 셀 너비 | `cn_cutoff`의 0.5, 0.4, 0.25배 |
-| 범위 밖 셀 건너뛰기 | 켬, 끔 |
-| 다시 측정 | 호출당 시간이 15 % 넘게 변함 |
+| 원자당 스레드 수(`tpa`) 및 커널 변형 | occupancy 기준 `b_low`(`sms * resident`)와 하드웨어 SM 한계 `b_high`(`sms * max_threads_per_sm`)를 기준으로, `b_high <= 2*b_low`면 `{b_low/2, b_low, 2*b_low}`, `b_high > 2*b_low`(`fp64` 등 저-occupancy 구간)면 `{b_low/4, b_low/2, b_low, b_high, 2*b_high}`에서 시작해 `>= 2%` 개선되는 동안 `2x` / `1/2x` 바깥쪽 확장 |
+| 셀 너비 | `0.5, 0.4, 0.25 × max(cn_cutoff, 0.421637 × cutoff)` (`21.1670904 / 50.2021628`) |
+| 범위 밖 셀 건너뛰기 | 켬, 끔 (`off`가 2% 이상 빠르면 `off` 선택) |
+| 다시 측정 | 원자/오프셋 수 10% 초과 변화, 또는 500번째 호출 이후 EMA 시간 15% 초과 변동 |
 
-- 후보당 4번 호출, 첫 번째는 제외 (워밍업 뒤 약 21~36번)
+- 후보당 4번 호출, 40 ms GPU 워밍업 뒤 각 후보의 첫 호출 제외(다중 셀 계 기준 약 33~90번, `fp32` 초소형 셀 최대 약 153번)
 - 초기 호출은 스레드 수가 서로 달라 fp32 마지막 자리가 다름
 - 변화 판단: 50번째 호출 뒤 값과 이동평균 비교, 500번째 호출부터 확인
 - `kernel block|thread`나 `threads_per_atom`을 주면 튜닝이 꺼짐
@@ -294,41 +295,37 @@ damping 이름을 `zero`가 아니라 `original`로 한 것은, `zero`가 LAMMPS
 
 | 원자 수 | 원자당 스레드 수 |
 |---|---|
-| 108 | 512 |
-| 1,000~4,000 | 64~128 |
-| 16,000~50,000 | 2~4 |
-| 60,000 초과 | 1 |
+| 255~440 | 128~512 |
+| 1,760~7,040 | 16~128 |
+| 16,320~55,296 | 2~8 |
+| 100,000 초과 | 1 |
 
-NVIDIA RTX A6000(`sm_86`)과 RTX PRO 6000 Blackwell(`sm_120`)에서 교차 검증한 결과도 RTX 4090(`sm_89`)에서 맞춘 오토튜닝 후보 집합과 단정밀도 occupancy 제한 설정이 별도 재튜닝 없이 거의 최적에 근접함을 확인했습니다(Supporting Information S8, 원시 요약: [results/multigpu_autotune_20261130/](results/multigpu_autotune_20261130/)).
+RTX 4090(`sm_89`) 스위프를 기준으로 설계·개선한 `v0.1.0` 이중 기준 오토튜너는 RTX 4090에서 오라클 대비 중앙값 `1.000×`(`fp32`, 최대 `1.027×`) 및 `1.017×`(`fp64`, 최대 `1.127×`)를 달성했고, 별도 재튜닝 없이 RTX A6000(`sm_86`, `fp32` 중앙값 `1.004×`/최대 `1.071×`, `fp64` 중앙값 `1.020×`/최대 `1.121×`)과 RTX PRO 6000 Blackwell(`sm_120`, `fp32` 중앙값 `1.000×`/최대 `1.057×`, `fp64` 중앙값 `1.014×`/최대 `1.137×`)로도 잘 이식됨을 확인했으며 두 GPU 모두 launch-bound 검증을 마쳤습니다(Supplementary Note 8).
 
 ## 정확도
 
 - 같은 커널의 CPU 빌드를 [simple-dftd3](https://github.com/dftd3/simple-dftd3)와 비교했다
   (fp64, 같은 상수): 상대 오차 `4e-15`(에너지), `4e-12`(힘), `3e-12`(virial).
   주기 상자, slab, 삼사정계, 큰 상자를 모두 확인(`test/run_tests.py`).
-- GPU `fp64` 빌드는 모든 검증 셀(`slab_pe`, `water85`, `hea`)에서 `simple-dftd3`와
-  에너지 `1.63e-09` eV/atom, 최대 힘 차이 `1.41e-08` eV/Å 이내로 일치.
-- 기본 혼합 정밀도(`precision fp32`)는 1,048,576원자까지 `KANG-D3 fp64` 대비
-  2체 에너지 `7.49e-08` eV/atom · 힘 `1.23e-07` eV/Å 이내,
-  ATM 켬(`rcut3 = 21.1670904` Å) 조건에서도 힘 `1.10e-07` eV/Å 이내로 일치.
+- Python / C API 검증 스위트(`python/tests/test_kangd3.py`): GPU 커널(`fp32` 혼합 정밀도 및 `fp64`),
+  감쇠 변형(`bj`, `original`, `bjm`, `zerom`), 힘 전용 모드, ATM 3체 항, 인자 검증을
+  `simple-dftd3` 및 유한 차분과 대조 검증.
+- `al_alkane.data`, `water.data`, `hea.data` (`T1–T8`, `cutoff = 50.2021628` Å, `cn_cutoff = 21.1670904` Å)
+  전체 시스템 규모 기준 `v0.1.0` 정밀도 표는 통합 Suites B·C 완료 후 반영 예정.
 
 ## 성능
 
-![KANG-D3 성능 비교](docs/performance.png)
+`v0.1.0` 통합 벤치마크 스위트([contrib/bench_v010/](contrib/bench_v010/))는 세 가지 표준 구조(`al_alkane.data`,
+`water.data`, `hea.data`)를 통일된 8단계 원자수 사다리(`T1–T8`, ~255 ~ ~1.05M 원자) 위에서 단일 출처 `v0.1.0` 바이너리와
+SHA-256 매니페스트로 평가한다(`cutoff = 50.2021628` Å, `cn_cutoff = 21.1670904` Å, PBE-D3(BJ)):
 
-NVIDIA RTX 4090 (24 GB), PBE-D3(BJ), `cutoff = 50.2021628` Å, `cn_cutoff = 21.1670904` Å 기준 측정
-(상세 수치: [results/two_body_20261126/](results/two_body_20261126/), [results/atm_20261126/](results/atm_20261126/)).
+- **Suite A (`suite_a_lammps_2body.py`)**: RTX 4090에서 LAMMPS 2체 처리 속도 및 GPU 메모리 (`T1–T8`, `d3/kang` mixed/`fp64`, SevenNet GPU, MarcD3 Kokkos, 6-MPI CPU `dispersion/d3`).
+- **Suite B (`suite_b_python_2body.py`)**: Python 2체 속도·GPU 메모리·정확도 (`T1–T8`, `kangd3`, LASP-D3, Symmetrix-XL, ALCHEMI, `torch-dftd`, `simple-dftd3`).
+- **Suite C (`suite_c_atm.py`)**: LAMMPS 및 Python에서 3체 ATM 스케일링(`T1–T6`) 및 `rcut3` 민감도 스윕(`8`, `12`, `16`, `21.17` Å).
+- **Suite D (`suite_d_mace.py`)**: MACE-MPA-0 (`Symmetrix-XL 0.1.2`) 300 K NVE 결합 시 오버헤드 (`T1–T6`).
+- **Suite E (`suite_e_crossgpu.py`)**: RTX 4090, RTX A6000, PRO 6000 BW에서 3구조 대칭 오토튜너 vs 전수 오라클 비교(`fp32` `T1–T7`, `fp64` `T1–T5`) 및 `VdwMinBlocks` ablate.
 
-- **(a) LAMMPS 2체 (CrMnFeCoNi HEA)**: 혼합 정밀도 `d3/kang`은 **216.04 ms/step**(`slab_pe`, 1,013,760원자),
-  **386.12 ms/step**(`water85`, 1,044,480원자), **440.03 ms/step**(`hea`, 1,048,576원자)로 100만 원자 이상까지
-  선형 확장. 공통 크기 기준 SevenNet GPU `d3`(약 16k 원자 이후 실패) 대비 **2.85–40.0배**, MarcD3 Kokkos single
-  (`slab` k=32 / `bulk` k=8에서 OOM) 대비 **13.7–491.3배**, `fp64` 기준 6 MPI CPU `dispersion/d3` 대비 **45.5–270.9배** 빠름.
-- **(b) LAMMPS + MACE-MPA-0 (`slab_pe`)**: MACE-MPA-0(Symmetrix-XL 0.1.2 fp32)에 2체 `d3/kang` 결합 시 스텝 시간 증가는
-  전체 구조·크기에서 **19.2–41.6%**. 3체 ATM까지 켜면 112,640–131,072원자까지 517–553 MiB 내에 완료(2체 대비 **32.7–155.9배**).
-- **(c) Python 인터페이스 (HEA)**: 혼합 정밀도 `kangd3`은 1,048,576원자 **507.40 ms/call**(`slab_pe` 1.01M **249.37 ms**,
-  `water85` 1.04M **440.74 ms**). LASP-D3 대비 전체 **11.4–364.3배**(LASP-D3 셀 리스트 전환점 150.6 Å 이상에서 **57.7–163.7배**),
-  Symmetrix-XL `D3Correction`(fp32) 대비 **2.82–9.96배**, `fp64` 기준 6스레드 CPU `simple-dftd3` 대비 **19.8–573.8배** 빠름.
-- **최대 GPU 메모리 (LAMMPS, idle 1 MiB 제외)**: ~105만 원자까지 혼합 정밀도 **397–697 MiB**, `fp64` **397–779 MiB**.
+성능 요약 표와 그림은 `v0.1.0` 스위트 완료 후 `results/`와 `docs/`에 반영된다.
 
 ## Python과 C 라이브러리
 
@@ -361,20 +358,20 @@ cd test && python3 run_tests.py
 ### 저장소 구성
 
 ```
-src/             pair style (pair_d3_kang.*), CUDA 엔진 (d3_kang_gpu.cuh), LAMMPS와 무관한 코어
-                 (d3_kang_core.h), 파라미터 테이블
-lib/             C API를 가진 독립 공유 라이브러리 (libkangd3.so) 및 CMakeLists.txt
-python/          Python 패키지 kangd3 (ctypes, ASE calculator)와 테스트
-pyproject.toml   pip 설치용 PEP 517 메타데이터
-setup.py         pip install용 CMake 기반 setuptools 빌드 스크립트
-install.sh       LAMMPS 소스 트리에 설치
-docs/            README에 쓰는 그림
-examples/        LAMMPS 입력 파일과 벤치 구조 3개
-test/            simple-dftd3와 비교하는 CPU 테스트
-tools/           파라미터 생성기(dftd3-lib 기반), README 그래프/보고서 스크립트
-results/         2체 및 ATM 벤치마크 요약 표·그래프
-contrib/slurm/   SLURM 클러스터용 빌드/검증/벤치마크 스크립트 예 (설치에는 필요 없음)
-contrib/compare/ Python에서 다른 D3 구현과 비교
+src/               pair style (pair_d3_kang.*), CUDA 엔진 (d3_kang_gpu.cuh), LAMMPS와 무관한 코어
+                   (d3_kang_core.h), 파라미터 테이블
+lib/               C API를 가진 독립 공유 라이브러리 (libkangd3.so) 및 CMakeLists.txt
+python/            Python 패키지 kangd3 (ctypes, ASE calculator)와 테스트
+pyproject.toml     pip 설치용 PEP 517 메타데이터 (v0.1.0)
+setup.py           pip install용 CMake 기반 setuptools 빌드 스크립트
+install.sh         LAMMPS 소스 트리에 설치
+docs/              README에 쓰는 아키텍처 그림 (workflow.png)
+examples/          LAMMPS 입력 파일과 표준 벤치 구조 3개 (al_alkane.data, water.data, hea.data)
+test/              simple-dftd3와 비교하는 CPU/GPU 단위 테스트
+tools/             파라미터 생성기(dftd3-lib 기반), 파라미터 비교 및 검증 요약 스크립트
+results/           통합 v0.1.0 벤치마크 결과 저장용 (현재 비어 있음)
+contrib/bench_v010/ 통합 v0.1.0 벤치마크 스위트 (T1-T8, Suites A-E)
+contrib/slurm/     SLURM 클러스터용 빌드·검증 헬퍼 스크립트 (설치에는 필요 없음)
 ```
 
 ## 제한
@@ -393,4 +390,4 @@ S. Grimme, S. Ehrlich, L. Goerigk, *J. Comput. Chem.* **32**, 1456 (2011).
 ## 라이선스
 
 GNU General Public License 2판 ([LICENSE](LICENSE)), LAMMPS와 같은 라이선스.
-작성자: 이희열 (부산대학교), polar2251@pusan.ac.kr
+작성자: 이희열(polar2251@pusan.ac.kr), 이운환, 강준희 (부산대학교).

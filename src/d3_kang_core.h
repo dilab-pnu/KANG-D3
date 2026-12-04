@@ -841,16 +841,17 @@ constexpr int ATM_NACC = 11;
 
 /* Neighbors of atom i with r_ij^2 <= rthr3, over the cell offsets o0, o0 + ostride, ...
    FILL = false only counts them; FILL = true writes them to out[base], out[base + 1], ... in
-   (offset, cell order) and returns the count. */
+   (offset, cell order) when base + cnt < cap and returns the count. */
 template <typename R, bool FILL>
-KANGD3_FN int atm_gather(const View<R> &v, int i, int o0, int ostride, AtmNb<R> *out, int base) {
+KANGD3_FN unsigned long long atm_gather(const View<R> &v, int i, int o0, int ostride, AtmNb<R> *out,
+                                        unsigned long long base, unsigned long long cap = 0) {
     const Pos4<R> posi = v.pos[i];
     const int ti = posi.t, mi = v.mxc[ti];
     const R xi = posi.x, yi = posi.y, zi = posi.z;
     R pi[MAXC], dpi[MAXC];
     if (FILL)
         for (int a = 0; a < MAXC; a++) { pi[a] = v.p[i * MAXC + a]; dpi[a] = v.dp[i * MAXC + a]; }
-    int cnt = 0;
+    unsigned long long cnt = 0;
     for (int o = o0; o < v.noff_cn; o += ostride) {
         const R sx = v.offd_cn[3 * o] - xi, sy = v.offd_cn[3 * o + 1] - yi, sz = v.offd_cn[3 * o + 2] - zi;
         if (v.prune_cn && cell_out_of_range(v, sx, sy, sz, v.rthr3)) continue;
@@ -864,7 +865,7 @@ KANGD3_FN int atm_gather(const View<R> &v, int i, int o0, int ostride, AtmNb<R> 
             const Pos4<R> pj = v.pos[j];
             const R dx = pj.x + sx, dy = pj.y + sy, dz = pj.z + sz;
             if (dx * dx + dy * dy + dz * dz > v.rthr3) continue;
-            if (FILL) {
+            if (FILL && base + cnt < cap) {
                 const R *g = v.G + (static_cast<long long>(j) * v.nt + ti) * MAXC;
                 R c6 = 0, dc6 = 0;
                 for (int a = 0; a < mi; a++) { c6 += pi[a] * g[a]; dc6 += dpi[a] * g[a]; }
@@ -927,8 +928,9 @@ KANGD3_FN void atm_write(const View<R> &v, int i, const double *acc) {
 /* CPU version of pass 3b for atom i. Serial over triples. */
 template <typename R>
 inline void atom_atm(const View<R> &v, int i) {
-    std::vector<AtmNb<R>> nb(atm_gather<R, false>(v, i, 0, 1, nullptr, 0));
-    atm_gather<R, true>(v, i, 0, 1, nb.data(), 0);
+    const unsigned long long n_nb = atm_gather<R, false>(v, i, 0, 1, nullptr, 0);
+    std::vector<AtmNb<R>> nb(static_cast<size_t>(n_nb));
+    atm_gather<R, true>(v, i, 0, 1, nb.data(), 0, n_nb);
     const int ti = v.pos[i].t;
     double acc[ATM_NACC] = {0};
     const int n = static_cast<int>(nb.size());

@@ -6,7 +6,7 @@ units         metal
 boundary      p p p
 atom_style    molecular
 atom_modify   map yes
-read_data     slab_pe.data
+read_data     al_alkane.data
 
 variable      model string "mace-model-mliap_lammps.pt"      # path to your MLIP model
 

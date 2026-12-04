@@ -4,6 +4,7 @@
 
 - **K**ernel-**A**ccelerated: whole calculation in dedicated CUDA kernels; kernel variant and threads per atom chosen by timing
 - **N**-linear **G**PU: work and two-body GPU memory grow linearly with the number of atoms N
+- **Version**: `0.1.0` (release-preparation branch; unified `v0.1.0` Suites A–E tables/plots pending completion)
 
 [한국어 README](README.ko.md)
 
@@ -73,12 +74,14 @@ results are deterministic.
 | NVIDIA GPU | compute capability >= 7.0 (Volta or newer; tested on RTX A6000 `86`, RTX 4090 `89`, RTX PRO 6000 Blackwell `120`) |
 | CUDA Toolkit (`nvcc`) | 12.8 / 13.0 (11.8+ supported) |
 | C++17 compiler & CMake | GCC >= 9 (tested: GCC 12.1.1), CMake >= 3.18 |
-| Python (for `kangd3` / ASE) | Python >= 3.8, `numpy >= 1.20` (`ase >= 3.22` optional) |
+| Python (for `kangd3` / ASE) | Python >= 3.9, `numpy >= 1.20` (`ase >= 3.22` optional) |
 | LAMMPS (for `pair_style d3/kang`) | CMake build (`stable 30 Sep 2026` tested), `units metal`, `-D PKG_MOLECULE=ON` if reading `atom_style molecular` data files |
 
 ## Installation
 
 Choose the option you need: [Python & ASE](#1-python--ase-pip-quickest-start) or [LAMMPS](#2-lammps-from-scratch-standalone-d3kang).
+
+**Typical install time**: compiling the standalone C++/CUDA library and Python package (`pip install .` or `cmake --build build-lib -j`) takes roughly 1–2 minutes on an 8-core workstation; building LAMMPS from scratch with `d3/kang` takes roughly 5–15 minutes depending on enabled packages and CPU core count.
 
 ### Quick setup for conda environments (no root needed)
 
@@ -196,6 +199,8 @@ cmake --install build-lib --prefix /your/install/prefix
 
 ### Verification
 
+**Typical demo run time**: the Python water check below and the bundled `examples/in.d3_only.lmp` demo each finish in under 1 second on a single NVIDIA GPU (e.g. RTX 4090), and the full validation suite (`python/tests/test_kangd3.py`) completes in roughly 10–30 seconds.
+
 Check Python (`pip`-installed or with `PYTHONPATH=$PWD/python`):
 
 ```bash
@@ -251,13 +256,13 @@ pair_coeff * * element1 element2 ...      # one element per atom type
 The damping is called `original` rather than `zero` because `zero` is a LAMMPS pair style
 name and would split the argument list of `pair_style hybrid`.
 
-See [examples/](examples/). It holds three smallest cells of the benchmark structures (replicate them for larger systems):
+See [examples/](examples/). It holds the three smallest unit cells of the benchmark structures (replicate them for larger systems):
 
 | File | Atoms | Cell (Å) | Types |
 |---|---|---|---|
-| `slab_pe.data` | 440 | 11.455 × 14.881 × 160 | 1 Al, 2 C, 3 H (Al(111) 6 layers = molecule 0, fixed in MD; amorphous polyethylene on top) |
-| `water85.data` | 255 | 13.66 cube | 1 O, 2 H (85 H2O, 0.997 g/cc) |
-| `hea_fcc_n4_256.data` | 256 | 14.4 cube | 1 Cr, 2 Mn, 3 Fe, 4 Co, 5 Ni (fcc, a = 3.60 Å) |
+| `al_alkane.data` | 440 | 11.455 × 14.881 × 160 | 1 Al, 2 C, 3 H (Al(111) 6 layers = molecule 0, fixed in MD; disordered alkane chains on top) |
+| `water.data` | 255 | 13.66 cube | 1 O, 2 H (85 H2O, 0.997 g/cc) |
+| `hea.data` | 256 | 14.4 cube | 1 Cr, 2 Mn, 3 Fe, 4 Co, 5 Ni (fcc, a = 3.60 Å) |
 
 ## Optimization
 
@@ -268,7 +273,7 @@ Switch them off only for tests or benchmarks.
 |---|---|---|
 | `kernel` | `auto` (tune threads per atom), `block` (128), `thread` (1) | `auto` |
 | `threads_per_atom` | fixed value, 1, 2, 4, ..., 512; overrides `kernel` | |
-| `cell` | cell width, Å | tuned with `kernel auto`, else 0.5 × `cn_cutoff` |
+| `cell` | cell width, Å | tuned with `kernel auto`, else `0.5 × max(cn_cutoff, 0.421637 × cutoff)` |
 | `prune` | `yes`, `no`, `auto`: skip cells out of range (same results) | `auto` |
 | `retune` | `yes`, `no`: measure again when the speed drifts | `yes` |
 | `math` | `fast`, `strict`: BJ term without sqrt (last digits of fp32) | `fast` |
@@ -277,16 +282,16 @@ Switch them off only for tests or benchmarks.
 
 ### Automatic tuning
 
-`kernel auto` times candidates on the first calls and keeps the fastest.
+`kernel auto` uses dual-anchor step expansion on the first live calls and keeps the fastest configuration.
 
 | setting | candidates |
 |---|---|
-| threads per atom (and kernel variant) | GPU-filling value and ÷4 … ×1 (1 to 512) |
-| cell width | 0.5, 0.4, 0.25 × `cn_cutoff` |
-| pruning of out-of-range cells | on, off |
-| measure again | time per call drifts by more than 15 % |
+| threads per atom (`tpa`) and kernel variant | anchors `b_low` (from occupancy-limited resident threads `sms * resident`) and `b_high` (hardware SM capacity `sms * max_threads_per_sm`): `{b_low/2, b_low, 2*b_low}` when `b_high <= 2*b_low`, or `{b_low/4, b_low/2, b_low, b_high, 2*b_high}` when `b_high > 2*b_low` (e.g. `fp64`), then outward `2x` / `1/2x` steps while improving by >= 2% |
+| cell width | `0.5, 0.4, 0.25 × max(cn_cutoff, 0.421637 × cutoff)` (`21.1670904 / 50.2021628`) |
+| pruning of out-of-range cells | on, off (keeps `off` if >= 2% faster) |
+| measure again | > 10% atom/offset change, or > 15% EMA drift after call 500 |
 
-- 4 calls per candidate, the first is not counted (about 21 to 36 calls after warm-up)
+- 4 calls per candidate, discarding the first after a 40 ms GPU warm-up (typically 33 to 90 calls in multi-cell systems, up to ~153 calls on sub-millisecond unit cells in `fp32`)
 - Early calls use different thread counts; results differ in the last bits of fp32
 - Drift: moving average against its value after call 50, checked from call 500
 - `kernel block|thread` or `threads_per_atom` switches the tuning off
@@ -296,43 +301,37 @@ Best threads per atom found:
 
 | atoms | threads per atom |
 |---|---|
-| 108 | 512 |
-| 1,000 to 4,000 | 64 to 128 |
-| 16,000 to 50,000 | 2 to 4 |
-| above 60,000 | 1 |
+| 255–440 | 128–512 |
+| 1,760–7,040 | 16–128 |
+| 16,320–55,296 | 2–8 |
+| above 100,000 | 1 |
 
-Cross-architecture sweeps on NVIDIA RTX A6000 (`sm_86`) and RTX PRO 6000 Blackwell (`sm_120`) confirmed that the autotuning candidate set and single-precision occupancy caps tuned on RTX 4090 (`sm_89`) remain near-optimal without architecture-specific retuning (Supporting Information S8; raw tables in [results/multigpu_autotune_20261130/](results/multigpu_autotune_20261130/)).
+Developed and refined against RTX 4090 (`sm_89`) sweeps, the `v0.1.0` dual-anchor autotuner achieves pooled median auto/oracle step-time ratios of `1.000×` (`fp32`, max `1.027×`) and `1.017×` (`fp64`, max `1.127×`) on RTX 4090, and transfers cleanly without architecture-specific retuning to NVIDIA RTX A6000 (`sm_86`, `fp32` median `1.004×` / max `1.071×`, `fp64` median `1.020×` / max `1.121×`) and RTX PRO 6000 Blackwell (`sm_120`, `fp32` median `1.000×` / max `1.057×`, `fp64` median `1.014×` / max `1.137×`) alongside launch-bound verification across both cross-architecture GPUs (Supplementary Note 8).
 
 ## Accuracy
 
 - CPU build of the same kernels against [simple-dftd3](https://github.com/dftd3/simple-dftd3)
   (fp64, same constants): relative errors `4e-15` (energy), `4e-12` (forces), `3e-12` (virial);
   periodic, slab, triclinic and large boxes (`test/run_tests.py`).
-- GPU `fp64` across all tested periodic cells (`slab_pe`, `water85`, `hea`): matches `simple-dftd3`
-  within `1.63e-09` eV/atom (energy) and `1.41e-08` eV/Å (max force difference).
-- Default mixed precision (`precision fp32`) up to 1,048,576 atoms: matches `KANG-D3 fp64`
-  within `7.49e-08` eV/atom (energy) and `1.23e-07` eV/Å (max force difference) for two-body,
-  and within `1.10e-07` eV/Å with ATM enabled (`rcut3 = 21.1670904` Å).
+- Python / C API validation suite (`python/tests/test_kangd3.py`): verifies GPU kernels (`fp32` mixed precision and `fp64`),
+  damping variants (`bj`, `original`, `bjm`, `zerom`), forces-only mode, ATM three-body terms, and argument validation
+  against `simple-dftd3` and finite differences.
+- Full `v0.1.0` system-scale parity tables across `al_alkane.data`, `water.data`, and `hea.data` (`T1–T8`, `cutoff = 50.2021628` Å,
+  `cn_cutoff = 21.1670904` Å) will be added once unified Suites B and C complete.
 
 ## Performance
 
-![Performance of KANG-D3](docs/performance.png)
+The `v0.1.0` unified benchmark suite ([contrib/bench_v010/](contrib/bench_v010/)) evaluates all three canonical structures
+(`al_alkane.data`, `water.data`, `hea.data`) on a matched eight-tier atom-count ladder (`T1–T8`, ~255 to ~1.05M atoms) with
+single-provenance `v0.1.0` binaries and SHA-256 manifests (`cutoff = 50.2021628` Å, `cn_cutoff = 21.1670904` Å, PBE-D3(BJ)):
 
-Benchmarked on one NVIDIA RTX 4090 (24 GB) with PBE-D3(BJ), `cutoff = 50.2021628` Å, and `cn_cutoff = 21.1670904` Å
-(raw summaries in [results/two_body_20261126/](results/two_body_20261126/) and [results/atm_20261126/](results/atm_20261126/)).
+- **Suite A (`suite_a_lammps_2body.py`)**: LAMMPS two-body throughput and GPU memory across `T1–T8` on RTX 4090 (`d3/kang` mixed/`fp64`, SevenNet GPU, MarcD3 Kokkos, 6-MPI CPU `dispersion/d3`).
+- **Suite B (`suite_b_python_2body.py`)**: Python two-body timing, GPU memory, and accuracy across `T1–T8` (`kangd3`, LASP-D3, Symmetrix-XL, ALCHEMI, `torch-dftd`, `simple-dftd3`).
+- **Suite C (`suite_c_atm.py`)**: Three-body ATM scaling (`T1–T6`) and `rcut3` sweep (`8`, `12`, `16`, `21.17` Å) in LAMMPS and Python.
+- **Suite D (`suite_d_mace.py`)**: 300 K NVE coupling overhead with MACE-MPA-0 (`Symmetrix-XL 0.1.2`) across `T1–T6`.
+- **Suite E (`suite_e_crossgpu.py`)**: Symmetric cross-GPU autotuner vs. exhaustive oracle parity (`fp32` `T1–T7`, `fp64` `T1–T5` across all three structures) and `VdwMinBlocks` ablation on RTX 4090, RTX A6000, and PRO 6000 BW.
 
-- **(a) LAMMPS two-body (CrMnFeCoNi HEA)**: mixed-precision `d3/kang` runs at **216.04 ms/step** (`slab_pe`, 1,013,760 atoms),
-  **386.12 ms/step** (`water85`, 1,044,480 atoms), and **440.03 ms/step** (`hea`, 1,048,576 atoms). Across common sizes, it is
-  **2.85–40.0x** faster than SevenNet GPU `d3` (which exhausts neighbor allocations above ~16k atoms), **13.7–491.3x** faster than
-  MarcD3 Kokkos single (which OOMs at `k=32` slab / `k=8` bulk), and in `fp64` **45.5–270.9x** faster than 6-MPI CPU `dispersion/d3`.
-- **(b) LAMMPS + MACE-MPA-0 (`slab_pe`)**: adding mixed-precision two-body `d3/kang` adds **19.2–41.6%** to the MACE-MPA-0
-  (Symmetrix-XL 0.1.2 fp32) step time across all tested cells; enabling optional three-body ATM reaches 112,640–131,072 atoms
-  within 517–553 MiB (`32.7–155.9x` two-body D3 step time).
-- **(c) Python interfaces (HEA)**: mixed-precision `kangd3` evaluates 1,048,576 atoms in **507.40 ms/call** (`249.37` ms on 1.01M slab,
-  `440.74` ms on 1.04M water). Across common sizes it is **11.4–364.3x** faster than LASP-D3 (**57.7–163.7x** in LASP-D3's cell-list
-  regime >= 150.6 Å), **2.82–9.96x** faster than Symmetrix-XL `D3Correction` (fp32), and in `fp64` **19.8–573.8x** faster than
-  6-thread CPU `simple-dftd3`.
-- **Peak GPU memory (LAMMPS, minus 1 MiB idle)**: `397–697 MiB` in mixed precision and `397–779 MiB` in `fp64` up to 1.05M atoms.
+Throughput tables and summary figures will be published in `results/` and `docs/` once the `v0.1.0` suite finishes.
 
 ## Python and C library
 
@@ -365,20 +364,20 @@ cd test && python3 run_tests.py
 ### Repository layout
 
 ```
-src/             pair style (pair_d3_kang.*), CUDA engine (d3_kang_gpu.cuh), LAMMPS-independent core
-                 (d3_kang_core.h), parameter tables
-lib/             standalone shared library with a C API (libkangd3.so) and CMakeLists.txt
-python/          Python package kangd3 (ctypes, ASE calculator) and tests
-pyproject.toml   PEP 517 metadata for pip install
-setup.py         CMake-driven setuptools extension builder for pip install
-install.sh       install into a LAMMPS source tree
-docs/            figures used in this README
-examples/        LAMMPS inputs and the three benchmark structures
-test/            CPU tests against simple-dftd3
-tools/           parameter generators (from dftd3-lib), README plotters, report scripts
-results/         summary tables and plots for two-body and ATM benchmarks
-contrib/slurm/   example build / validation / benchmark scripts for a SLURM cluster (not needed to install)
-contrib/compare/ comparison scripts with other D3 implementations from Python
+src/               pair style (pair_d3_kang.*), CUDA engine (d3_kang_gpu.cuh), LAMMPS-independent core
+                   (d3_kang_core.h), parameter tables
+lib/               standalone shared library with a C API (libkangd3.so) and CMakeLists.txt
+python/            Python package kangd3 (ctypes, ASE calculator) and tests
+pyproject.toml     PEP 517 metadata for pip install (v0.1.0)
+setup.py           CMake-driven setuptools extension builder for pip install
+install.sh         install into a LAMMPS source tree
+docs/              architecture figures (workflow.png)
+examples/          LAMMPS inputs and canonical benchmark structures (al_alkane.data, water.data, hea.data)
+test/              CPU and GPU unit tests against simple-dftd3
+tools/             parameter generators (from dftd3-lib), parameter checks, validation summaries
+results/           reserved for unified v0.1.0 benchmark outputs
+contrib/bench_v010/ unified v0.1.0 benchmark suite (Suites A-E across T1-T8)
+contrib/slurm/     SLURM helper scripts for building and validating KANG-D3 (not needed to install)
 ```
 
 ## Limitations
@@ -386,7 +385,7 @@ contrib/compare/ comparison scripts with other D3 implementations from Python
 - One MPI rank and one GPU (no domain decomposition).
 - Three-body (ATM) term is optional (`three_body yes` / `atm=True`); no higher-order terms.
 - `units metal` only in LAMMPS.
-- Atoms are assumed to lie inside the box in non-periodic directions (true for LAMMPS `f`, `s`, `m`).
+- LAMMPS non-periodic boundaries and the Python wrapper automatically enclose atom coordinates; direct C API callers must pass a box enclosing non-periodic atoms.
 
 ## Citation
 
@@ -397,4 +396,4 @@ S. Grimme, S. Ehrlich, L. Goerigk, *J. Comput. Chem.* **32**, 1456 (2011).
 ## License
 
 GNU General Public License, version 2 ([LICENSE](LICENSE)), the license of LAMMPS.
-Author: Huiyeol Lee (Pusan National University), polar2251@pusan.ac.kr
+Authors: Huiyeol Lee (polar2251@pusan.ac.kr), Unhwan Lee, and Joonhee Kang (Pusan National University).

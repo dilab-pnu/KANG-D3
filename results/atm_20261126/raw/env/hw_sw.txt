@@ -1,8 +1,0 @@
-Model name:                         Intel(R) Xeon(R) Silver 4210R CPU @ 2.40GHz
-Core(s) per socket:                 10
-Socket(s):                          2
-
-Large-scale Atomic/Molecular Massively Parallel Simulator - 30 Sep 2026
-Git info (HEAD / stable_30Sep2026-modified)
-
-Usage example: /home/polar2251/lammps/builds/d3only-atm2-sm89/install/bin/lmp -var t 300 -echo screen -in in.alloy
