@@ -24,6 +24,7 @@ from common import (
     sample_gpu_mem,
     tier_atoms,
     tier_to_k,
+    to_text,
     write_manifest,
 )
 
@@ -135,7 +136,7 @@ def main():
                         comb = p.stdout + "\n" + p.stderr
                     except subprocess.TimeoutExpired as ex:
                         rc = 124
-                        comb = (ex.stdout or "") + "\n" + (ex.stderr or "") + "\nTIMEOUT"
+                        comb = to_text(ex.stdout) + "\n" + to_text(ex.stderr) + "\nTIMEOUT"
                 el = time.perf_counter() - t0
                 (out_dir / f"{tag}.screen").write_text(comb, encoding="utf-8", errors="ignore")
                 loops = [1e3 * float(x) / blk_steps for x in re.findall(r"^Loop time of\s+([0-9.eE+-]+)\s+on", comb, flags=re.M)]

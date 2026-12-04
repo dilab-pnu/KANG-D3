@@ -32,6 +32,7 @@ from common import (
     tier_atoms,
     tier_to_k,
     time_python_calls,
+    to_text,
     write_manifest,
 )
 
@@ -192,7 +193,7 @@ def run_lammps_atm(out_dir: Path, timeout_s: int):
                             comb = p.stdout + "\n" + p.stderr
                         except subprocess.TimeoutExpired as ex:
                             rc = 124
-                            comb = (ex.stdout or "") + "\n" + (ex.stderr or "") + "\nTIMEOUT"
+                            comb = to_text(ex.stdout) + "\n" + to_text(ex.stderr) + "\nTIMEOUT"
                     el = time.perf_counter() - t0
                     ms = parse_lammps_loop_ms(comb, nsteps) if rc == 0 else None
                     rep_mib.append(mstat["peak_delta_mib"])
@@ -255,7 +256,7 @@ def run_python_atm(out_dir: Path, timeout_s: int):
                             comb = p.stdout + "\n" + p.stderr
                         except subprocess.TimeoutExpired as ex:
                             rc = 124
-                            comb = (ex.stdout or "") + "\n" + (ex.stderr or "") + "\nTIMEOUT"
+                            comb = to_text(ex.stdout) + "\n" + to_text(ex.stderr) + "\nTIMEOUT"
                     el = time.perf_counter() - t0
                     rep_mib.append(mstat["peak_delta_mib"])
                     data = None

@@ -29,6 +29,7 @@ from common import (
     tier_atoms,
     tier_to_k,
     time_python_calls,
+    to_text,
     write_manifest,
 )
 
@@ -272,7 +273,7 @@ def run_driver(group: str, out_dir: Path, timeout_s: int, ref_dir: Path):
                             combined = p.stdout + "\n" + p.stderr
                         except subprocess.TimeoutExpired as ex:
                             rc = 124
-                            combined = (ex.stdout or "") + "\n" + (ex.stderr or "") + "\nTIMEOUT"
+                            combined = to_text(ex.stdout) + "\n" + to_text(ex.stderr) + "\nTIMEOUT"
                     el = time.perf_counter() - t0
                     rep_mibs.append(mstat["peak_delta_mib"])
                     data = None

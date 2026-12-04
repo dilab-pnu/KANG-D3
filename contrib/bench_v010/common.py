@@ -217,6 +217,15 @@ def sample_gpu_mem(mem_file: Path, interval_ms: int = 50):
             stats["peak_delta_mib"] = max(0, peak_raw - idle)
 
 
+def to_text(val: str | bytes | None) -> str:
+    """Decode subprocess stdout/stderr (which may be bytes on TimeoutExpired) safely."""
+    if val is None:
+        return ""
+    if isinstance(val, bytes):
+        return val.decode("utf-8", errors="replace")
+    return str(val)
+
+
 def classify_failure(rc: int, text: str) -> str:
     """Classify non-zero exit deterministically as OOM, TIMEOUT, or RUNTIME_ERR."""
     if rc == 124 or rc == -9 or "timed out" in text.lower() or "timeout" in text.lower():

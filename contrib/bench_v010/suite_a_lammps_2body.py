@@ -23,6 +23,7 @@ from common import (
     sample_gpu_mem,
     tier_atoms,
     tier_to_k,
+    to_text,
     write_manifest,
 )
 
@@ -186,7 +187,7 @@ def main():
                         combined = p.stdout + "\n" + p.stderr
                     except subprocess.TimeoutExpired as ex:
                         rc = 124
-                        combined = (ex.stdout or "") + "\n" + (ex.stderr or "") + "\nTIMEOUT"
+                        combined = to_text(ex.stdout) + "\n" + to_text(ex.stderr) + "\nTIMEOUT"
                 el = time.perf_counter() - t0
                 scr_f.write_text(combined, encoding="utf-8", errors="ignore")
 
