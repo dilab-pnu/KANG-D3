@@ -1,25 +1,23 @@
 # SLURM helper scripts
 
-Scripts used to build, validate and benchmark `d3/kang` next to existing ML-IAP (MACE) and
-Symmetrix-XL LAMMPS builds on a SLURM cluster. They are examples: every cluster-specific setting
-(install locations, partitions, GPU architectures, modules, conda environments, model files) is
-in [`site.sh`](site.sh). Edit it, or copy it and point `KANGD3_SITE` at the copy; any variable can
-also be set in the environment. They are not needed to install or use `d3/kang` (see the main README).
-The `#SBATCH --partition=` lines in the `submit_*.sbatch` files name the partitions of the cluster
-they were written on; change them to your own.
+Example SLURM scripts for building and validating `d3/kang` alongside ML-IAP (MACE) and Symmetrix-XL LAMMPS installations. They are not required to install or use KANG-D3 (see the root [README](../../README.md)).
 
-| directory | what it does |
+Cluster-specific paths, partitions, modules, and conda environments are configured in [`site.sh`](site.sh). Edit `site.sh`, copy it and set `KANGD3_SITE`, or override individual variables in the environment. Adjust `#SBATCH --partition=` in `validate/submit.sbatch` and `validate/run_unit_tests.sbatch` to match your cluster.
+
+| Path | Purpose |
 |---|---|
-| `build/` | `build-d3only.sh ARCH`: quick base-LAMMPS build with d3/kang only, incremental (about a minute after a change); `submit_build.sh mliap|sym ARCH`: copies an existing LAMMPS source tree into a new folder, runs `install.sh` on the copy and builds it on a CPU node |
-| `validate/` | `sbatch submit.sbatch mliap|sym [data]`: single points and NVE MD of d3/kang (fp32, fp64) against a reference (SevenNet `pair_style d3` if the build has it, otherwise d3/kang fp64); summary in `results/` |
-| `build/build-lib.sh ARCH` | builds libkangd3.so for Python (python/kangd3) |
-| `build/build-laspd3.sh ARCH` | clones and builds LASP-D3 (libd3.so) for comparison benchmarks |
-| `../bench_v010/` | unified `v0.1.0` benchmark suite (`Suites A-E` across `T1-T8`; see `run_suite_{a..e}.sbatch`) |
+| `build/build-d3only.sh ARCH` | Incremental standalone LAMMPS build (`MOLECULE` + `EXTRA-PAIR` + `d3/kang`) |
+| `build/submit_build.sh mliap\|sym\|d3only ARCH` | Submits a CPU build job that patches a copy of an existing LAMMPS tree with `install.sh` |
+| `build/build-lib.sh ARCH` | Builds `libkangd3.so` for the Python interface (`python/kangd3`) |
+| `build/build-laspd3.sh ARCH` | Clones and builds LASP-D3 (`libd3.so`) for comparison benchmarks |
+| `validate/submit.sbatch` | Single-point and NVE MD parity checks (`mliap` or `sym`) |
+| `validate/run_unit_tests.sbatch` | Runs CPU/GPU unit tests (`test/run_tests.py`, `python/tests/test_kangd3.py`) |
+| `../bench_v010/` | Unified `v0.1.0` benchmark suite (`Suites A–E`, `T1–T8`) |
 
-Examples (run from the repository root):
+Examples (from the repository root):
 
 ```bash
-bash contrib/slurm/build/build-d3only.sh sm89          # quick D3-only build; re-run after git pull (incremental)
+bash contrib/slurm/build/build-d3only.sh sm89
 bash contrib/slurm/build/submit_build.sh sym sm89
 cd contrib/slurm/validate && sbatch submit.sbatch sym
 ```

@@ -13,7 +13,7 @@
 # it on node-local scratch, builds and installs into the new folder.
 set -euo pipefail
 engine=${1:?usage: submit_build.sh mliap|sym|d3only ARCH}
-arch=${2:?usage: submit_build.sh mliap|sym ARCH (e.g. sm89)}
+arch=${2:?usage: submit_build.sh mliap|sym|d3only ARCH (e.g. sm89)}
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 repo=$(cd "$here/../../.." && pwd -P)
 source "${KANGD3_SITE:-$here/../site.sh}"
@@ -43,7 +43,9 @@ case "$engine" in
       ctar=$(kangd3_cuda_tar)
       if [ ! -s "$ctar" ] || [ "$KANGD3_CUDA_HOME/bin/nvcc" -nt "$ctar" ]; then
         echo "packing $KANGD3_CUDA_HOME -> $ctar (without nsight, nvvp, sanitizer; delete the tar to repack)"
-        nice -n 19 ionice -c3 tar -C "$(dirname "$KANGD3_CUDA_HOME")"           --exclude='nsight*' --exclude='libnvvp' --exclude='compute-sanitizer' --exclude='*/doc'           -cf "$ctar.tmp" "$(basename "$KANGD3_CUDA_HOME")"
+        nice -n 19 ionice -c3 tar -C "$(dirname "$KANGD3_CUDA_HOME")" \
+          --exclude='nsight*' --exclude='libnvvp' --exclude='compute-sanitizer' --exclude='*/doc' \
+          -cf "$ctar.tmp" "$(basename "$KANGD3_CUDA_HOME")"
         mv "$ctar.tmp" "$ctar"
       fi
       ls -l "$ctar"

@@ -66,7 +66,7 @@ else
     cat >> "$CM" <<'CMAKE'
 
 # KANG-D3 pair d3/kang
-# GPU DFT-D3 pair style (https://github.com/polar2251/KANG-D3). Needs a CUDA compiler;
+# GPU DFT-D3 pair style (https://github.com/dilab-pnu/KANG-D3). Needs a CUDA compiler;
 # auto-detects the local GPU via nvidia-smi when available, otherwise set -D CMAKE_CUDA_ARCHITECTURES=<arch> or CUDAARCHS=<arch>.
 if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES OR CMAKE_CUDA_ARCHITECTURES STREQUAL "")
   if(DEFINED ENV{KANGD3_CUDA_ARCH} AND NOT "$ENV{KANGD3_CUDA_ARCH}" STREQUAL "")

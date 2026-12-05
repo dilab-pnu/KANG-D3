@@ -1,0 +1,94 @@
+version	impl	struct	tier	k	atoms	status	ms_med	ms_min	ms_max	n_reps	peak_mib	dE_atom_eV	dF_max_eV_A	note
+0.1.0	kangd3_fp64	al_alkane	T1	1	440	OK	381.0182	381.0007	381.0253	3	455	0.00e+00	0.00e+00	
+0.1.0	kangd3_fp64	al_alkane	T2	2	1760	OK	1436.5672	1430.2177	1436.6428	3	531	0.00e+00	0.00e+00	
+0.1.0	kangd3_fp64	al_alkane	T3	4	7040	OK	5492.3979	5492.3979	5492.3979	1	533	0.00e+00	0.00e+00	
+0.1.0	kangd3_fp64	al_alkane	T4	6	15840	TIMEOUT	-	-	-	0	539	-	-	TIMEOUT
+0.1.0	kangd3_fp64	al_alkane	T5	12	63360	SKIP	-	-	-	0	0	-	-	prior failure
+0.1.0	kangd3_fp64	al_alkane	T6	16	112640	SKIP	-	-	-	0	0	-	-	prior failure
+0.1.0	kangd3_fp64	water	T1	1	255	OK	536.9616	536.9553	536.9702	3	445	0.00e+00	0.00e+00	
+0.1.0	kangd3_fp64	water	T2	2	2040	OK	4056.8363	4056.8363	4056.8363	1	587	0.00e+00	0.00e+00	
+0.1.0	kangd3_fp64	water	T3	3	6885	TIMEOUT	-	-	-	0	589	-	-	TIMEOUT
+0.1.0	kangd3_fp64	water	T4	4	16320	SKIP	-	-	-	0	0	-	-	prior failure
+0.1.0	kangd3_fp64	water	T5	6	55080	SKIP	-	-	-	0	0	-	-	prior failure
+0.1.0	kangd3_fp64	water	T6	8	130560	SKIP	-	-	-	0	0	-	-	prior failure
+0.1.0	kangd3_fp64	hea	T1	1	256	OK	389.6972	389.6970	389.7132	3	439	0.00e+00	0.00e+00	
+0.1.0	kangd3_fp64	hea	T2	2	2048	OK	3064.8268	3063.2235	3066.0147	3	561	0.00e+00	0.00e+00	
+0.1.0	kangd3_fp64	hea	T3	3	6912	OK	10164.8895	10164.8895	10164.8895	1	563	0.00e+00	0.00e+00	
+0.1.0	kangd3_fp64	hea	T4	4	16384	TIMEOUT	-	-	-	0	569	-	-	TIMEOUT
+0.1.0	kangd3_fp64	hea	T5	6	55296	SKIP	-	-	-	0	0	-	-	prior failure
+0.1.0	kangd3_fp64	hea	T6	8	131072	SKIP	-	-	-	0	0	-	-	prior failure
+0.1.0	kangd3	al_alkane	T1	1	440	OK	18.7634	18.6996	18.8146	3	431	1.364e-08	7.334e-08	
+0.1.0	kangd3	al_alkane	T2	2	1760	OK	63.4414	63.2135	63.7933	3	475	7.171e-09	7.364e-08	
+0.1.0	kangd3	al_alkane	T3	4	7040	OK	237.0260	236.3421	237.8182	3	475	1.005e-08	7.492e-08	
+0.1.0	kangd3	al_alkane	T4	6	15840	OK	509.9543	509.9180	510.9085	3	477	-	-	
+0.1.0	kangd3	al_alkane	T5	12	63360	OK	1976.1108	1974.7522	1977.7762	3	491	-	-	
+0.1.0	kangd3	al_alkane	T6	16	112640	OK	3557.3615	3539.0683	3574.2732	3	507	-	-	
+0.1.0	kangd3	water	T1	1	255	OK	30.6527	30.6281	30.6986	3	425	1.566e-09	3.705e-08	
+0.1.0	kangd3	water	T2	2	2040	OK	143.2299	142.9318	145.7626	3	507	4.967e-09	4.096e-08	
+0.1.0	kangd3	water	T3	3	6885	OK	488.9638	488.6431	489.6393	3	507	-	-	
+0.1.0	kangd3	water	T4	4	16320	OK	1102.9430	1102.1800	1103.1473	3	509	-	-	
+0.1.0	kangd3	water	T5	6	55080	OK	3723.6198	3723.2227	3724.2652	3	521	-	-	
+0.1.0	kangd3	water	T6	8	130560	OK	8838.8381	8838.8381	8838.8381	1	539	-	-	
+0.1.0	kangd3	hea	T1	1	256	OK	31.1061	31.0831	31.1314	3	421	1.287e-08	9.984e-08	
+0.1.0	kangd3	hea	T2	2	2048	OK	153.7853	153.4159	154.0721	3	493	1.287e-08	9.724e-08	
+0.1.0	kangd3	hea	T3	3	6912	OK	496.3464	496.0745	497.0925	3	495	2.278e-08	1.101e-07	
+0.1.0	kangd3	hea	T4	4	16384	OK	1182.4460	1180.8134	1183.1092	3	497	-	-	
+0.1.0	kangd3	hea	T5	6	55296	OK	3852.7376	3852.3801	3857.9724	3	509	-	-	
+0.1.0	kangd3	hea	T6	8	131072	OK	9192.6637	9192.6637	9192.6637	1	535	-	-	
+0.1.0	lasp_d3	al_alkane	T1	1	440	OK	1820.6153	1820.5579	1820.8414	3	439	2.409e-06	2.550e-05	
+0.1.0	lasp_d3	al_alkane	T2	2	1760	OK	5751.9644	5751.0552	5754.9025	3	439	4.368e-06	7.136e-06	
+0.1.0	lasp_d3	al_alkane	T3	4	7040	OK	47996.7165	47996.7165	47996.7165	1	439	5.599e-06	8.526e-06	
+0.1.0	lasp_d3	al_alkane	T4	6	15840	TIMEOUT	-	-	-	0	439	-	-	TIMEOUT
+0.1.0	lasp_d3	al_alkane	T5	12	63360	SKIP	-	-	-	0	0	-	-	prior failure
+0.1.0	lasp_d3	al_alkane	T6	16	112640	SKIP	-	-	-	0	0	-	-	prior failure
+0.1.0	lasp_d3	water	T1	1	255	OK	3082.3713	3081.9710	3082.4838	3	439	1.841e-07	3.198e-07	
+0.1.0	lasp_d3	water	T2	2	2040	OK	13657.2014	13632.7519	13665.4652	3	439	6.089e-06	3.388e-06	
+0.1.0	lasp_d3	water	T3	3	6885	TIMEOUT	-	-	-	0	439	-	-	TIMEOUT
+0.1.0	lasp_d3	water	T4	4	16320	SKIP	-	-	-	0	0	-	-	prior failure
+0.1.0	lasp_d3	water	T5	6	55080	SKIP	-	-	-	0	0	-	-	prior failure
+0.1.0	lasp_d3	water	T6	8	130560	SKIP	-	-	-	0	0	-	-	prior failure
+0.1.0	lasp_d3	hea	T1	1	256	OK	2781.4242	2781.1174	2794.6184	3	439	2.290e-08	2.684e-06	
+0.1.0	lasp_d3	hea	T2	2	2048	OK	11872.0973	11845.8723	11884.2208	3	439	1.627e-04	3.727e-05	
+0.1.0	lasp_d3	hea	T3	3	6912	TIMEOUT	-	-	-	0	439	-	-	TIMEOUT
+0.1.0	lasp_d3	hea	T4	4	16384	SKIP	-	-	-	0	0	-	-	prior failure
+0.1.0	lasp_d3	hea	T5	6	55296	SKIP	-	-	-	0	0	-	-	prior failure
+0.1.0	lasp_d3	hea	T6	8	131072	SKIP	-	-	-	0	0	-	-	prior failure
+0.1.0	lasp_d3_fp64	al_alkane	T1	1	440	OK	5107.5911	5107.4165	5108.4493	3	575	1.256e-08	2.549e-05	
+0.1.0	lasp_d3_fp64	al_alkane	T2	2	1760	OK	18891.1294	18890.5439	18891.7741	3	575	1.256e-08	1.178e-08	
+0.1.0	lasp_d3_fp64	al_alkane	T3	4	7040	TIMEOUT	-	-	-	0	575	-	-	TIMEOUT
+0.1.0	lasp_d3_fp64	al_alkane	T4	6	15840	SKIP	-	-	-	0	0	-	-	prior failure
+0.1.0	lasp_d3_fp64	al_alkane	T5	12	63360	SKIP	-	-	-	0	0	-	-	prior failure
+0.1.0	lasp_d3_fp64	al_alkane	T6	16	112640	SKIP	-	-	-	0	0	-	-	prior failure
+0.1.0	lasp_d3_fp64	water	T1	1	255	OK	7815.1201	7814.4971	7815.7046	3	575	7.548e-09	3.151e-07	
+0.1.0	lasp_d3_fp64	water	T2	2	2040	OK	47167.7955	47167.7955	47167.7955	1	575	7.548e-09	9.723e-09	
+0.1.0	lasp_d3_fp64	water	T3	3	6885	TIMEOUT	-	-	-	0	575	-	-	TIMEOUT
+0.1.0	lasp_d3_fp64	water	T4	4	16320	SKIP	-	-	-	0	0	-	-	prior failure
+0.1.0	lasp_d3_fp64	water	T5	6	55080	SKIP	-	-	-	0	0	-	-	prior failure
+0.1.0	lasp_d3_fp64	water	T6	8	130560	SKIP	-	-	-	0	0	-	-	prior failure
+0.1.0	lasp_d3_fp64	hea	T1	1	256	OK	6933.2054	6933.1138	6934.0425	3	575	9.773e-08	6.397e-07	
+0.1.0	lasp_d3_fp64	hea	T2	2	2048	OK	40534.1666	40534.1666	40534.1666	1	575	9.773e-08	1.516e-08	
+0.1.0	lasp_d3_fp64	hea	T3	3	6912	TIMEOUT	-	-	-	0	575	-	-	TIMEOUT
+0.1.0	lasp_d3_fp64	hea	T4	4	16384	SKIP	-	-	-	0	0	-	-	prior failure
+0.1.0	lasp_d3_fp64	hea	T5	6	55296	SKIP	-	-	-	0	0	-	-	prior failure
+0.1.0	lasp_d3_fp64	hea	T6	8	131072	SKIP	-	-	-	0	0	-	-	prior failure
+0.1.0	simple_dftd3	al_alkane	T1	1	440	OK	21342.0291	21309.0103	21345.4647	3	0	2.911e-09	3.297e-09	
+0.1.0	simple_dftd3	al_alkane	T2	2	1760	OK	91368.6458	91368.6458	91368.6458	1	0	2.911e-09	3.297e-09	
+0.1.0	simple_dftd3	al_alkane	T3	4	7040	TIMEOUT	-	-	-	0	0	-	-	TIMEOUT
+0.1.0	simple_dftd3	al_alkane	T4	6	15840	SKIP	-	-	-	0	0	-	-	prior failure
+0.1.0	simple_dftd3	al_alkane	T5	12	63360	SKIP	-	-	-	0	0	-	-	prior failure
+0.1.0	simple_dftd3	al_alkane	T6	16	112640	SKIP	-	-	-	0	0	-	-	prior failure
+0.1.0	simple_dftd3	water	T1	1	255	OK	27219.3697	27211.8088	27270.2819	3	0	1.484e-10	3.512e-09	
+0.1.0	simple_dftd3	water	T2	2	2040	TIMEOUT	-	-	-	0	0	-	-	TIMEOUT
+0.1.0	simple_dftd3	water	T3	3	6885	SKIP	-	-	-	0	0	-	-	prior failure
+0.1.0	simple_dftd3	water	T4	4	16320	SKIP	-	-	-	0	0	-	-	prior failure
+0.1.0	simple_dftd3	water	T5	6	55080	SKIP	-	-	-	0	0	-	-	prior failure
+0.1.0	simple_dftd3	water	T6	8	130560	SKIP	-	-	-	0	0	-	-	prior failure
+0.1.0	simple_dftd3	hea	T1	1	256	OK	21700.3564	21663.7750	21710.7598	3	0	1.064e-08	1.261e-08	
+0.1.0	simple_dftd3	hea	T2	2	2048	TIMEOUT	-	-	-	0	0	-	-	TIMEOUT
+0.1.0	simple_dftd3	hea	T3	3	6912	SKIP	-	-	-	0	0	-	-	prior failure
+0.1.0	simple_dftd3	hea	T4	4	16384	SKIP	-	-	-	0	0	-	-	prior failure
+0.1.0	simple_dftd3	hea	T5	6	55296	SKIP	-	-	-	0	0	-	-	prior failure
+0.1.0	simple_dftd3	hea	T6	8	131072	SKIP	-	-	-	0	0	-	-	prior failure
+0.1.0	torch_dftd	al_alkane	T1	1	440	OOM	-	-	-	0	23649	-	-	"File ""$HOME/anaconda3/envs/d3cmp/lib/python3.11/site-packages/torch_dftd/functions/dftd3.py"", line 330, in edisp | None if shift_abc is None else shif"
+0.1.0	torch_dftd	water	T1	1	255	OOM	-	-	-	0	23669	-	-	"File ""$HOME/anaconda3/envs/d3cmp/lib/python3.11/site-packages/torch_dftd/functions/triplets_kernel.py"", line 135, in _calc_triplets_core_gpu | multipl"
+0.1.0	torch_dftd	hea	T1	1	256	OOM	-	-	-	0	21029	-	-	"File ""$HOME/anaconda3/envs/d3cmp/lib/python3.11/site-packages/torch_dftd/functions/triplets_kernel.py"", line 137, in _calc_triplets_core_gpu | edge_jk"

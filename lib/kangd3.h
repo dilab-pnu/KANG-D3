@@ -1,6 +1,6 @@
 /* kangd3.h -- C API of the KANG-D3 library (libkangd3.so).
    GNU General Public License version 2 (see LICENSE). Author: Huiyeol Lee, polar2251@pusan.ac.kr
-   Part of KANG-D3 (https://github.com/polar2251/KANG-D3).
+   Part of KANG-D3 (https://github.com/dilab-pnu/KANG-D3).
 
    Units: Angstrom in, eV / eV/Angstrom out. All functions returning int give 0 on success and
    -1 on error; kangd3_error() then returns the message. Not thread safe per handle. */

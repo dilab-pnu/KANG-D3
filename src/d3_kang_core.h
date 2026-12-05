@@ -1,7 +1,7 @@
 /* ----------------------------------------------------------------------
    d3_kang_core.h -- DFT-D3 (two-body) with a cell list, O(N) memory.
    GNU General Public License version 2 (see LICENSE). Author: Huiyeol Lee, polar2251@pusan.ac.kr
-   Part of KANG-D3 (https://github.com/polar2251/KANG-D3).
+   Part of KANG-D3 (https://github.com/dilab-pnu/KANG-D3).
 
    This header does not depend on LAMMPS. It holds
      1) parameter loading (element tables, C6 reference table, damping),

@@ -2,14 +2,21 @@
 test/test_cpu
 test/test_cpu_codata
 __pycache__/
+*.pyc
 *.o
 
-# LAMMPS run output (summaries are copied to results/)
+# LAMMPS & benchmark run outputs (curated summaries live in results/v0.1.0/)
 *.dump
 *.restart
+*.mem
+*.screen
+*.log
 log.lammps
 log.*.lammps
 slurm-*.out
+slurm-*.err
+logs/
+v010_bench/
 contrib/slurm/validate/run.*/
 contrib/slurm/validate/*.out
 contrib/slurm/validate/*.err

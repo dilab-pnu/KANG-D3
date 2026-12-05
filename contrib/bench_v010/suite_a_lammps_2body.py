@@ -40,7 +40,7 @@ def measured_steps_for_tier(tier: str) -> int:
 
 def build_variant_specs(home: Path) -> list[dict]:
     builds = home / "lammps" / "builds"
-    mpirun = os.environ.get("KANGD3_MPIRUN") or shutil.which("mpirun") or "/opt/intel/oneapi/mpi/2021.6.0/bin/mpirun"
+    mpirun = os.environ.get("KANGD3_MPIRUN") or shutil.which("mpirun") or "mpirun"
     d3_lmp = builds / "d3only-v010-sm89" / "install" / "bin" / "lmp"
     return [
         {

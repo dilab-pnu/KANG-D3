@@ -5,7 +5,7 @@
    This file is distributed under the terms of the GNU General Public
    License version 2 (see LICENSE). Contributing author: Huiyeol Lee
    (Pusan National University), polar2251@pusan.ac.kr
-   KANG-D3: Kernel-Accelerated, N-linear GPU DFT-D3, https://github.com/polar2251/KANG-D3
+   KANG-D3: Kernel-Accelerated, N-linear GPU DFT-D3, https://github.com/dilab-pnu/KANG-D3
 
    pair_style d3/kang : DFT-D3 two-body and optional three-body (ATM) dispersion on one GPU with a cell list.
 

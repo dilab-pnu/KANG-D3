@@ -12,7 +12,7 @@ license = "GPL-2.0-only"
 license-files = ["LICENSE"]
 authors = [
   { name = "Huiyeol Lee", email = "polar2251@pusan.ac.kr" },
-  { name = "Unhwan Lee" },
+  { name = "Un Hwan Lee" },
   { name = "Joonhee Kang", email = "j.kang@pusan.ac.kr" },
 ]
 dependencies = ["numpy>=1.20"]
@@ -22,5 +22,5 @@ ase = ["ase>=3.22"]
 test = ["dftd3>=1.0"]
 
 [project.urls]
-Homepage = "https://github.com/polar2251/KANG-D3"
-Repository = "https://github.com/polar2251/KANG-D3"
+Homepage = "https://github.com/dilab-pnu/KANG-D3"
+Repository = "https://github.com/dilab-pnu/KANG-D3"

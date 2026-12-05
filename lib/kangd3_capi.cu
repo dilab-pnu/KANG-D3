@@ -1,6 +1,6 @@
 /* kangd3_capi.cu -- C API of the KANG-D3 library (see kangd3.h).
    GNU General Public License version 2 (see LICENSE). Author: Huiyeol Lee, polar2251@pusan.ac.kr
-   Part of KANG-D3 (https://github.com/polar2251/KANG-D3). */
+   Part of KANG-D3 (https://github.com/dilab-pnu/KANG-D3). */
 
 #include "kangd3.h"
 

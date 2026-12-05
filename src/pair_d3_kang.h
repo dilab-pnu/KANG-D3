@@ -5,7 +5,7 @@
    This file is distributed under the terms of the GNU General Public
    License version 2 (see LICENSE). Contributing author: Huiyeol Lee
    (Pusan National University), polar2251@pusan.ac.kr
-   KANG-D3: Kernel-Accelerated, N-linear GPU DFT-D3, https://github.com/polar2251/KANG-D3
+   KANG-D3: Kernel-Accelerated, N-linear GPU DFT-D3, https://github.com/dilab-pnu/KANG-D3
 
    pair_style d3/kang damping functional [cutoff R] [cn_cutoff R] [precision fp32|fp64]
                       [kernel auto|block|thread] [threads_per_atom N] [cell W] [prune auto|yes|no] [retune yes|no] [math strict|fast] [timing yes|no]

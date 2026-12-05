@@ -1,7 +1,7 @@
 /* ----------------------------------------------------------------------
    d3_kang_gpu.cuh -- KANG-D3 compute engine (CUDA kernels + device buffers).
    GNU General Public License version 2 (see LICENSE). Author: Huiyeol Lee, polar2251@pusan.ac.kr
-   Part of KANG-D3 (https://github.com/polar2251/KANG-D3).
+   Part of KANG-D3 (https://github.com/dilab-pnu/KANG-D3).
 
    Shared by the LAMMPS pair style (pair_d3_kang.cu) and the standalone library
    (lib/kangd3_capi.cu, used from Python). Include d3_kang_pars.h and d3_kang_core.h first.

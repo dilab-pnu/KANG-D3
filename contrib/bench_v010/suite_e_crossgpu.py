@@ -61,10 +61,7 @@ def measure_auto_and_oracle(lib_path: str, prec: str, struct: str, tier: str):
     reps = 9 if t_probe < 2.0 else 5
     auto_ms = time_calls(d3_a, z, pos, cell, warm=2, reps=reps)
 
-    nc, t7 = d3_a.timing()
-    auto_cellA = "0.0"
-    # Extract chosen grid width factor by matching against static cell_width timing or log
-    # For oracle, sweep all 4 wfac x 10 tpa x 2 prune values using symmetric warm/reps
+    # Sweep 4 wfac x 10 tpa x 2 prune values using symmetric warm-up and repetitions
     best = None
     best_cfg = None
     for wfac in WFACS:
@@ -82,8 +79,6 @@ def measure_auto_and_oracle(lib_path: str, prec: str, struct: str, tier: str):
                     best = ms
                     best_cfg = (tpa, wfac, prune_on)
 
-    # Probe exact cell width/prune chosen by d3_a if needed; read C++ stdout log not captured,
-    # so infer nearest oracle or report exact tpa & nc from C++ runtime engine
     best_tpa, best_wfac, best_prune = best_cfg
     del d3_a
     return {
