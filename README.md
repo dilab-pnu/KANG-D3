@@ -1,5 +1,7 @@
 # KANG-D3
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24855089.svg)](https://doi.org/10.5281/zenodo.24855089)
+
 **Kernel-Accelerated, N-linear GPU DFT-D3 for LAMMPS and Python**
 
 - **K**ernel-**A**ccelerated: full real-space DFT-D3 evaluation in dedicated CUDA kernels with live dual-anchor autotuning
@@ -321,7 +323,7 @@ contrib/slurm/        example SLURM build and validation scripts
 
 ## Citation
 
-See [CITATION.cff](CITATION.cff). Please also cite the DFT-D3 papers:
+See [CITATION.cff](CITATION.cff). Archived release `v0.1.0`: https://doi.org/10.5281/zenodo.24855089 (all versions: https://doi.org/10.5281/zenodo.24855088). Please also cite the DFT-D3 papers:
 S. Grimme, J. Antony, S. Ehrlich, H. Krieg, *J. Chem. Phys.* **132**, 154104 (2010);
 S. Grimme, S. Ehrlich, L. Goerigk, *J. Comput. Chem.* **32**, 1456 (2011).
 

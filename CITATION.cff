@@ -8,15 +8,25 @@ authors:
     given-names: Huiyeol
     affiliation: Pusan National University
     email: polar2251@pusan.ac.kr
+    orcid: "https://orcid.org/0009-0001-6419-8728"
   - family-names: Lee
     given-names: Un Hwan
     affiliation: Pusan National University
+    orcid: "https://orcid.org/0009-0007-9868-2255"
   - family-names: Kang
     given-names: Joonhee
     affiliation: Pusan National University
     email: j.kang@pusan.ac.kr
     orcid: "https://orcid.org/0000-0002-8725-4024"
 license: GPL-2.0-only
+doi: 10.5281/zenodo.24855089
+identifiers:
+  - type: doi
+    value: 10.5281/zenodo.24855089
+    description: "Zenodo archive of v0.1.0"
+  - type: doi
+    value: 10.5281/zenodo.24855088
+    description: "Zenodo concept DOI (all versions)"
 repository-code: "https://github.com/dilab-pnu/KANG-D3"
 keywords:
   - DFT-D3
