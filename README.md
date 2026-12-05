@@ -6,8 +6,6 @@
 - **N**-linear **G**PU: neighbor-list-free spatial cell traversal keeping two-body GPU memory below 697 MiB (`mixed`) / 879 MiB (`fp64`) past one million atoms
 - **Version**: `v0.1.0` (GNU GPL-2.0)
 
-[한국어 README](README.ko.md)
-
 ## Table of contents
 
 - [How it works](#how-it-works)
