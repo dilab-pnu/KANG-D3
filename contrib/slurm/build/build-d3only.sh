@@ -1,24 +1,9 @@
 #!/bin/bash
-# Quick LAMMPS build for testing d3/kang alone: base LAMMPS + MOLECULE + EXTRA-PAIR (LAMMPS' own
-# CPU pair dispersion/d3, for comparison) + d3/kang (+ SevenNet's pair d3 if the source tree has
-# it), no Kokkos, no ML-IAP, no Python.
-#
-#   bash contrib/slurm/build/build-d3only.sh ARCH            e.g. sm89
-#   (or through SLURM:  bash contrib/slurm/build/submit_build.sh d3only sm89)
-#
-# The build directory is kept, so running the script again after "git pull" recompiles only
-# the files that changed (usually just pair_d3_kang.cu) and relinks: about a minute.
-# A second binary, install/bin/lmp_nofmad, is built in the same job: identical except that
-# pair_d3_kang.cu is compiled with --fmad=false (A/B test of that flag; bench variant kang_nofmad;
-# the default is --fmad=true). KANGD3_NO_FMAD=1 skips it.
-# On clusters where opening a file on the shared home takes ~0.2 s (CMake reads every LAMMPS header,
-# thousands of files), pack the sources once on the login node and let the job unpack them on the
-# node-local disk:
-#   bash contrib/slurm/build/build-d3only.sh sm89 --pack      (login node, seconds)
-#   KANGD3_D3ONLY_LOCAL=1 bash contrib/slurm/build/submit_build.sh d3only sm89
-# The job builds in a temporary directory (deleted at the end, full compile every time) and
-# installs into $(kangd3_d3only_dir ARCH)/install.
-# First build: a few minutes on 8-16 cores. Install: $(kangd3_d3only_dir ARCH)/install/bin/lmp
+# Build standalone LAMMPS with MOLECULE, EXTRA-PAIR, and d3/kang.
+# Usage:
+#   bash contrib/slurm/build/build-d3only.sh ARCH          (e.g. sm89)
+#   bash contrib/slurm/build/build-d3only.sh ARCH --pack   (pack src.tar for local-scratch build)
+# Set KANGD3_D3ONLY_LOCAL=1 to unpack src.tar on node-local scratch; KANGD3_NO_FMAD=1 skips lmp_nofmad.
 set -eo pipefail
 arch=${1:?usage: build-d3only.sh ARCH (e.g. sm89)}
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)

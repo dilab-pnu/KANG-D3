@@ -20,7 +20,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE.parent.parent / "test"))
-from kangd3 import D3                                     # noqa: E402
+from kangd3 import D3, __version__                     # noqa: E402
 from structures import struct_interface, struct_triclinic_small   # noqa: E402
 
 AU = 0.52917726
@@ -326,6 +326,35 @@ def run_suite(device="gpu"):
                 os.chmod(lmp_ex / "src" / "pair_d3_kang.cu", 0o444)
                 rc_ro = subprocess.run([bash_exe, str(HERE.parent.parent / "install.sh"), str(lmp_ex)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT).returncode
                 report("install.sh aborts when cp fails", 0.0 if rc_ro != 0 else 1.0, 0.5)
+
+    # P0 option parsing, version, and C API rcut3 sentinel checks
+    report("package version is 0.1.0", 0.0 if __version__ == "0.1.0" else 1.0, 0.5)
+    n_t, p_t, c_t, pbc_t = struct_triclinic_small()
+    e_2b = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", device=device).compute(n_t, p_t, c_t, pbc_t)["energy"]
+    e_atm_off = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", atm="off", device=device).compute(n_t, p_t, c_t, pbc_t)["energy"]
+    report("atm='off' matches two-body energy", abs(e_atm_off - e_2b), 1e-12)
+    e_fm_off = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp32", fast_math="off", device=device).compute(n_t, p_t, c_t, pbc_t)["energy"]
+    e_fm_false = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp32", fast_math=False, device=device).compute(n_t, p_t, c_t, pbc_t)["energy"]
+    report("fast_math='off' matches fast_math=False", abs(e_fm_off - e_fm_false), 1e-12)
+    e_np_prune = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", prune=np.bool_(False), device=device).compute(n_t, p_t, c_t, pbc_t)["energy"]
+    report("prune=np.bool_(False) accepted", abs(e_np_prune - e_2b), 1e-12)
+    for label, fn in [
+        ("float threads_per_atom=2.9", lambda: D3(threads_per_atom=2.9, device=device)),
+        ("bool threads_per_atom=True", lambda: D3(threads_per_atom=True, device=device)),
+        ("rcut3 with atm=False", lambda: D3(atm=False, rcut3=10.0, device=device)),
+        ("rcut3 > cn_cutoff", lambda: D3(atm=True, rcut3=25.0, cn_cutoff=20.0, device=device)),
+    ]:
+        try:
+            fn()
+            rejected_opt = False
+        except ValueError:
+            rejected_opt = True
+        report(f"rejects {label}", 0.0 if rejected_opt else 1.0, 0.5)
+    d_c_atm = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", atm=True, device=device)
+    e_atm_pos = d_c_atm.compute(n_t, p_t, c_t, pbc_t)["energy"]
+    assert d_c_atm._lib.kangd3_set_atm(d_c_atm._h, 1, -1.0) == 0
+    e_atm_neg = d_c_atm.compute(n_t, p_t, c_t, pbc_t)["energy"]
+    report("C API rcut3 <= 0 uses default", abs(e_atm_neg - e_atm_pos), 1e-12)
 
     return ok
 

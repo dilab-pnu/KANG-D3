@@ -1,0 +1,26 @@
+# Clean KANG-D3 v0.1.0 LAMMPS static benchmark input
+units         metal
+boundary      p p p
+variable      atomstyle index molecular
+atom_style    ${atomstyle}
+atom_modify   map yes
+newton        on
+read_data     ${data}
+variable      nz index 1
+replicate     ${nx} ${ny} ${nz}
+pair_style    ${d3args}
+pair_coeff    * * ${elems}
+neighbor      2.0 bin
+variable      neighone index 70000
+variable      neighpage equal 10*${neighone}
+neigh_modify  one ${neighone} page ${neighpage}
+neigh_modify  every 1 delay 0 check yes
+velocity      all create 300.0 4928459 mom yes rot no dist gaussian
+timestep      0.001
+thermo_style  custom step temp pe ke etotal press
+thermo        ${nsteps}
+variable      static index 1
+if "${static} == 0" then "fix 1 all nve"
+variable      warmup index 60
+run           ${warmup}
+run           ${nsteps}

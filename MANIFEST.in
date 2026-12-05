@@ -1,5 +1,11 @@
 include LICENSE README.md README.ko.md CITATION.cff install.sh
 graft src
 graft lib
+graft docs
+graft examples
+graft test
+graft python/tests
+exclude examples/_structures.png test/test_cpu test/test_cpu_codata
 prune python/kangd3/__pycache__
+prune python/tests/__pycache__
 global-exclude *.so *.so.* *.dylib *.dll *.o *.obj *.pyc __pycache__

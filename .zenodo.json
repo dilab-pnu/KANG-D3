@@ -1,0 +1,31 @@
+{
+  "title": "KANG-D3: Kernel-Accelerated, N-linear GPU DFT-D3 for LAMMPS and Python",
+  "upload_type": "software",
+  "description": "Neighbor-list-free single-GPU implementation of finite-cutoff two-body DFT-D3 dispersion with optional tiled three-body Axilrod-Teller-Muto (ATM) support for LAMMPS and Python/ASE.",
+  "license": "GPL-2.0-only",
+  "creators": [
+    {
+      "name": "Lee, Huiyeol",
+      "affiliation": "Department of Nano Fusion Technology, Pusan National University"
+    },
+    {
+      "name": "Lee, Un Hwan",
+      "affiliation": "Department of Nano Fusion Technology, Pusan National University"
+    },
+    {
+      "name": "Kang, Joonhee",
+      "affiliation": "Department of Nano Fusion Technology, Pusan National University",
+      "orcid": "0000-0002-8725-4024"
+    }
+  ],
+  "keywords": [
+    "DFT-D3",
+    "van der Waals dispersion",
+    "CUDA",
+    "GPU",
+    "LAMMPS",
+    "molecular dynamics",
+    "machine-learning interatomic potentials"
+  ],
+  "access_right": "open"
+}

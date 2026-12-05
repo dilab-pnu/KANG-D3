@@ -1,7 +1,7 @@
 /* ----------------------------------------------------------------------
    d3_kang_gpu.cuh -- KANG-D3 compute engine (CUDA kernels + device buffers).
    GNU General Public License version 2 (see LICENSE). Author: Huiyeol Lee, polar2251@pusan.ac.kr
-   Part of KANG-D3 (https://github.com/polar2251/KANG-D3).
+   Part of KANG-D3 (https://github.com/dilab-pnu/KANG-D3).
 
    Shared by the LAMMPS pair style (pair_d3_kang.cu) and the standalone library
    (lib/kangd3_capi.cu, used from Python). Include d3_kang_pars.h and d3_kang_core.h first.
@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <climits>
 #include <cstdlib>
 #include <cmath>
 #include <exception>
@@ -55,6 +56,14 @@ struct DevBuf {
         const size_t want = n + n / 8 + 16;
         cuda_check(cudaMalloc(&p, want * sizeof(T)), "cudaMalloc", e);
         cap = want;
+    }
+    void reserve_exact(size_t n, const ErrorFn &e) {
+        if (n <= cap) return;
+        if (p) cudaFree(p);
+        p = nullptr;
+        cap = 0;
+        cuda_check(cudaMalloc(&p, n * sizeof(T)), "cudaMalloc", e);
+        cap = n;
     }
     void upload(const T *host, size_t n, const ErrorFn &e) {
         reserve(n, e);
@@ -257,7 +266,7 @@ constexpr int KANGD3_ATM_B = 128;      // threads per block
 constexpr int KANGD3_ATM_T = 128;      // neighbors per shared-memory tile
 
 template <typename R>
-__global__ void kangd3_kernel_atm_count(kangd3::View<R> v, int *maxcnt) {
+__global__ void kangd3_kernel_atm_count(kangd3::View<R> v, unsigned long long *maxcnt) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < v.n) atomicMax(maxcnt, kangd3::atm_gather<R, false>(v, i, 0, 1, nullptr, 0));
 }
@@ -266,20 +275,21 @@ template <typename R>
 __global__ void __launch_bounds__(KANGD3_ATM_B) kangd3_kernel_atm(kangd3::View<R> v, kangd3::AtmNb<R> *scratch, int cap) {
     __shared__ kangd3::AtmNb<R> tile[KANGD3_ATM_T];
     __shared__ double sh[kangd3::ATM_NACC * KANGD3_ATM_B];
-    __shared__ int pre[KANGD3_ATM_B];
+    __shared__ unsigned long long pre[KANGD3_ATM_B];
     __shared__ int total;
     const int tid = threadIdx.x;
+    const unsigned long long cap64 = static_cast<unsigned long long>(cap);
     kangd3::AtmNb<R> *list = scratch + static_cast<size_t>(blockIdx.x) * cap;
     for (int i = blockIdx.x; i < v.n; i += gridDim.x) {
         pre[tid] = kangd3::atm_gather<R, false>(v, i, tid, KANGD3_ATM_B, nullptr, 0);
         __syncthreads();
         if (tid == 0) {
-            int s = 0;
-            for (int k = 0; k < KANGD3_ATM_B; k++) { const int c = pre[k]; pre[k] = s; s += c; }
-            total = s;
+            unsigned long long s = 0;
+            for (int k = 0; k < KANGD3_ATM_B; k++) { const unsigned long long c = pre[k]; pre[k] = s; s += c; }
+            total = static_cast<int>(min(s, cap64));
         }
         __syncthreads();
-        kangd3::atm_gather<R, true>(v, i, tid, KANGD3_ATM_B, list, pre[tid]);
+        kangd3::atm_gather<R, true>(v, i, tid, KANGD3_ATM_B, list, pre[tid], cap64);
         __syncthreads();
         const int n = total;
         const int ti = v.pos[i].t;
@@ -323,9 +333,10 @@ class Engine {
     int kernel_mode = 2;          // 0 = thread, 1 = block (128 per atom), 2 = auto
     int tpa_fixed = 0;            // threads per atom (0 = from kernel_mode)
     double cell_width_bohr = -1;  // <= 0: automatic (see cell_tune)
-    // cell width when none is given: with kernel auto on the GPU the widths KANGD3_WFAC x CN cutoff
-    // are timed one after the other (each with its own threads-per-atom measurement) and the
-    // fastest is kept; cell_tune = 0 or any other kernel setting: half of the CN cutoff.
+    // cell width when none is given: with kernel auto on the GPU the widths {0.5, 0.4, 0.25} x
+    // max(CN cutoff, WREF * dispersion cutoff) (WREF = 21.1670904 / 50.2021628) are timed one after
+    // the other (each with its own threads-per-atom measurement) and the fastest is kept;
+    // cell_tune = 0 or any other kernel setting: 0.5 x wbase() (half the CN cutoff for default cutoffs).
     int cell_tune = 1;
     // per-atom pruning of neighbor cells in pass 3 (same results): 0 off, 1 on, 2 auto = on, except
     // that kernel auto times it off and on after its other choices and keeps it off where that is
@@ -353,6 +364,7 @@ class Engine {
     const std::vector<int> &order() const { return grid.order; }
     int tpa_used = 0;
     long gpu_threads = 0;
+    long gpu_threads_hw = 0;
     int tuned_tpa = 0;            // kernel auto: value chosen by the measurement (0 = not yet)
     void reset_tuning() { tune_n = 0; }   // the next call measures the candidates again
     void invalidate_device() {
@@ -419,23 +431,24 @@ class Engine {
                                                                      KANGD3_BLOCK, 0), "cudaOccupancy", on_error);
         const int resident = (nblk > 0) ? std::min(per_sm, nblk * KANGD3_BLOCK) : per_sm;
         gpu_threads = static_cast<long>(sms) * resident;
+        gpu_threads_hw = static_cast<long>(sms) * per_sm;
         gpu_dev = dev;
     }
 
-    /* first guess for kernel auto: the smallest power of two (<= 512) with n * tpa >= the
-       number of threads the GPU keeps resident for the two-body kernel */
-    int occupancy_tpa(int n) const {
+    /* smallest power of two (1..KANGD3_MAX_TPA) with n * tpa >= thr */
+    static int tpa_for_threads(int n, long thr) {
         int tpa = 1;
-        while (tpa < KANGD3_MAX_TPA && static_cast<long>(n) * tpa < gpu_threads) tpa *= 2;
+        while (tpa < KANGD3_MAX_TPA && static_cast<long>(n) * tpa < thr) tpa *= 2;
         return tpa;
     }
+    /* first guess for kernel auto: occupancy-based lower anchor b_low */
+    int occupancy_tpa(int n) const { return tpa_for_threads(n, gpu_threads); }
 
-    /* threads per atom for the next call. fixed / thread (1) / block (128), or kernel auto:
-       the calls after a change of the system size are used to time the candidates
-       occupancy_tpa/4 ... occupancy_tpa (powers of two, 1..512), each for four calls in a row (the first
-       of them is not counted; before that, 40 ms of GPU time only warm the GPU up); afterwards the
-       fastest one is used. A new measurement starts when the number of atoms or of cell
-       offsets changes by more than 10 %. */
+    /* threads per atom for the next call. fixed / thread (1) / block (128), or kernel auto
+       (dual-anchor step expansion): seeds initial candidates around b_low = tpa_for_threads(n, gpu_threads)
+       (and uses {b_low/4, b_low/2, b_low, b_high, 2*b_high} when b_high > 2 * b_low in low-occupancy
+       regimes such as fp64), times each for TUNE_REP calls (discarding the first after WARM_MS warm-up),
+       then expands outward by 2x or 1/2x while an endpoint improves by >= 2%. */
     int choose_tpa(int n, long noff) {
         if (tpa_fixed > 0) return tpa_fixed;
         if (kernel_mode == 0) return 1;
@@ -468,15 +481,23 @@ class Engine {
             tuned_tpa = 0;
             cand.clear();
             cand_ms.clear();
-            const int base = occupancy_tpa(n);
-            for (int t = 1; t <= KANGD3_MAX_TPA; t *= 2)
-                if (t * 4 >= base && t <= base) cand.push_back(t);
+            climb_dir = 0;
+            const int b_low = tpa_for_threads(n, gpu_threads);
+            const int b_high = tpa_for_threads(n, gpu_threads_hw);
+            const bool dual = (b_high > b_low * 2);
+            for (int t = 1; t <= KANGD3_MAX_TPA; t *= 2) {
+                const bool in_low = dual
+                    ? (t == b_low / 4 || t == b_low / 2 || t == b_low)
+                    : (t == b_low / 2 || t == b_low || t == b_low * 2);
+                const bool in_high = dual && (t == b_high || t == b_high * 2);
+                if (in_low || in_high) cand.push_back(t);
+            }
             cand_ms.assign(cand.size(), 0.0f);
             trial = 0;
         }
         if (tuned_tpa > 0) return tuned_tpa;
         if (warm_left > 0) return cand[cand.size() / 2];
-        return cand[(trial / TUNE_REP) % cand.size()];
+        return cand[trial / TUNE_REP];
     }
     int ntypes() const { return tp.nt; }
 
@@ -521,6 +542,7 @@ class Engine {
     int tune_n = 0;
     long tune_noff = 0;
     int trial = 0;
+    int climb_dir = 0;
     std::vector<int> cand;
     std::vector<float> cand_ms;
     cudaEvent_t ev0 = nullptr, ev1 = nullptr;
@@ -642,11 +664,43 @@ class Engine {
         if (warm_left > 0.0) { warm_left -= ms; return; }
         // each candidate runs TUNE_REP calls in a row, as in production; the first one after the
         // switch is not counted, the others are averaged
-        if (trial % TUNE_REP > 0) cand_ms[(trial / TUNE_REP) % cand.size()] += ms / (TUNE_REP - 1);
+        if (trial % TUNE_REP > 0) cand_ms[trial / TUNE_REP] += ms / (TUNE_REP - 1);
         if (++trial >= TUNE_REP * static_cast<int>(cand.size())) {
             size_t best = 0;
             for (size_t i = 1; i < cand.size(); i++)
                 if (cand_ms[i] < cand_ms[best]) best = i;
+            auto has_cand = [&](int t) {
+                for (int x : cand) if (x == t) return true;
+                return false;
+            };
+            int next_tpa = 0;
+            if (climb_dir == 0) {
+                float second_ms = 1.0e30f;
+                for (size_t i = 0; i < cand.size(); i++)
+                    if (i != best && cand_ms[i] < second_ms) second_ms = cand_ms[i];
+                if (cand_ms[best] < 0.98f * second_ms) {
+                    if (cand[best] * 2 <= KANGD3_MAX_TPA && !has_cand(cand[best] * 2)) {
+                        climb_dir = 1;
+                        next_tpa = cand[best] * 2;
+                    } else if (cand[best] / 2 >= 1 && !has_cand(cand[best] / 2)) {
+                        climb_dir = -1;
+                        next_tpa = cand[best] / 2;
+                    }
+                }
+            } else {
+                float prev_best = cand_ms[0];
+                for (size_t i = 1; i + 1 < cand.size(); i++)
+                    if (cand_ms[i] < prev_best) prev_best = cand_ms[i];
+                if (cand_ms.back() < 0.98f * prev_best) {
+                    const int step = (climb_dir > 0) ? (cand.back() * 2) : (cand.back() / 2);
+                    if (step >= 1 && step <= KANGD3_MAX_TPA && !has_cand(step)) next_tpa = step;
+                }
+            }
+            if (next_tpa > 0) {
+                cand.push_back(next_tpa);
+                cand_ms.push_back(0.0f);
+                return;
+            }
             tuned_tpa = cand[best];
             tune_log = "kernel auto, " + std::to_string(tune_n) + " atoms: ";
             for (size_t i = 0; i < cand.size(); i++)
@@ -667,7 +721,8 @@ class Engine {
     CellGrid grid;
     bool types_ready = false;
 
-    DevBuf<int> cxyz, cell_start, offk_cn, offk_vdw, mxc, atm_maxcnt;
+    DevBuf<int> cxyz, cell_start, offk_cn, offk_vdw, mxc;
+    DevBuf<unsigned long long> atm_maxcnt;
     DevBuf<double> c6ref, cnref, f, ev;
     DevState<float> sf;
     DevState<double> sd;
@@ -892,20 +947,25 @@ class Engine {
         if (atm) {
             // largest neighbor list inside the ATM cutoff sets the size of the per-block lists
             atm_maxcnt.reserve(1, e);
-            cuda_check(cudaMemset(atm_maxcnt.p, 0, sizeof(int)), "cudaMemset", e);
+            cuda_check(cudaMemset(atm_maxcnt.p, 0, sizeof(unsigned long long)), "cudaMemset", e);
             kangd3_kernel_atm_count<R><<<blocks, threads>>>(v, atm_maxcnt.p);
             cuda_check(cudaGetLastError(), "launch of kangd3_kernel_atm_count", e);
-            int cap = 0;
-            atm_maxcnt.download(&cap, 1, e);
-            cap = std::max(cap, 1);
+            unsigned long long cap64 = 0;
+            atm_maxcnt.download(&cap64, 1, e);
+            const size_t max_bytes = static_cast<size_t>(2) << 30;
+            const unsigned long long max_cap = std::min<unsigned long long>(
+                static_cast<unsigned long long>(INT_MAX),
+                static_cast<unsigned long long>(max_bytes / sizeof(AtmNb<R>)));
+            if (cap64 > max_cap) e("ATM single-block neighbor list exceeds 2 GiB cap");
+            const int cap = std::max<int>(static_cast<int>(cap64), 1);
             atm_cap_last = cap;
             int dev = 0, nsm = 0;
-            cudaGetDevice(&dev);
-            cudaDeviceGetAttribute(&nsm, cudaDevAttrMultiProcessorCount, dev);
+            cuda_check(cudaGetDevice(&dev), "cudaGetDevice", e);
+            cuda_check(cudaDeviceGetAttribute(&nsm, cudaDevAttrMultiProcessorCount, dev), "cudaDeviceGetAttribute", e);
             size_t nblk = std::min<size_t>(nn, 8 * static_cast<size_t>(std::max(nsm, 1)));
             const size_t per = static_cast<size_t>(cap) * sizeof(AtmNb<R>);
-            while (nblk > 1 && nblk * per > (static_cast<size_t>(2) << 30)) nblk /= 2;     // at most 2 GiB of lists
-            st.atm_list.reserve(nblk * static_cast<size_t>(cap), e);
+            while (nblk > 1 && nblk * per > max_bytes) nblk /= 2;     // at most 2 GiB of lists
+            st.atm_list.reserve_exact(nblk * static_cast<size_t>(cap), e);
             kangd3_kernel_atm<R><<<static_cast<int>(nblk), KANGD3_ATM_B>>>(v, st.atm_list.p, cap);
             cuda_check(cudaGetLastError(), "launch of kangd3_kernel_atm", e);
             if (timing) {
@@ -914,8 +974,8 @@ class Engine {
             }
         }
         if (big) kangd3_kernel_cnforce_group<R, KANGD3_BLOCK_BIG><<<gblocks, KANGD3_BLOCK_BIG>>>(v, tpa_used);
-        else if (tpa_used > 32) kangd3_kernel_cnforce_group<R, KANGD3_BLOCK><<<gblocks, KANGD3_BLOCK>>>(v, tpa_used); \
-    else if (tpa_used > 1) kangd3_kernel_cnforce_warp<R, KANGD3_BLOCK><<<gblocks, KANGD3_BLOCK>>>(v, tpa_used);
+        else if (tpa_used > 32) kangd3_kernel_cnforce_group<R, KANGD3_BLOCK><<<gblocks, KANGD3_BLOCK>>>(v, tpa_used);
+        else if (tpa_used > 1) kangd3_kernel_cnforce_warp<R, KANGD3_BLOCK><<<gblocks, KANGD3_BLOCK>>>(v, tpa_used);
         else kangd3_kernel_cnforce<R><<<blocks, threads>>>(v);
         cuda_check(cudaGetLastError(), "launch of kangd3_kernel_cnforce", e);
         if (autok) cuda_check(cudaEventRecord(ev1), "cudaEventRecord", e);

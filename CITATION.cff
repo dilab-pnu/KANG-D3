@@ -1,13 +1,32 @@
 cff-version: 1.2.0
 message: "If you use KANG-D3, please cite it as below, together with the DFT-D3 papers."
-title: "KANG-D3: Kernel-Accelerated, N-linear GPU DFT-D3 for LAMMPS"
+title: "KANG-D3: Kernel-Accelerated, N-linear GPU DFT-D3 for LAMMPS and Python"
+version: "0.1.0"
+date-released: "2026-12-05"
 authors:
   - family-names: Lee
     given-names: Huiyeol
     affiliation: Pusan National University
     email: polar2251@pusan.ac.kr
+  - family-names: Lee
+    given-names: Un Hwan
+    affiliation: Pusan National University
+  - family-names: Kang
+    given-names: Joonhee
+    affiliation: Pusan National University
+    email: j.kang@pusan.ac.kr
+    orcid: "https://orcid.org/0000-0002-8725-4024"
 license: GPL-2.0-only
-repository-code: "https://github.com/polar2251/KANG-D3"
+repository-code: "https://github.com/dilab-pnu/KANG-D3"
+keywords:
+  - DFT-D3
+  - dispersion correction
+  - van der Waals
+  - CUDA
+  - GPU
+  - LAMMPS
+  - molecular dynamics
+  - machine learning interatomic potentials
 type: software
 references:
   - type: article
