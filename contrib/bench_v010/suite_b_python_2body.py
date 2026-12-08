@@ -215,8 +215,10 @@ def worker_mode(impl: str, struct: str, k: int, force_file: Path | None):
     print(json.dumps({"ok": True, "ms": ms, "n_calls": n_calls, "first_ms": first_ms, "ntune": ntune, "tune_s": tune_s, "energy": e_fin}))
 
 
-def run_driver(group: str, out_dir: Path, timeout_s: int, ref_dir: Path):
+def run_driver(group: str, out_dir: Path, timeout_s: int, ref_dir: Path, only_kang: bool = False):
     impls = GROUPS[group]
+    if only_kang:
+        impls = [x for x in impls if x.startswith("kangd3")]
     write_manifest(
         out_dir, f"suite_b_{group}",
         binaries={k: Path(os.environ[k]) for k in ("KANGD3_LIB", "LASPD3_LIB", "LASPD3_LIB_FP64") if k in os.environ},
@@ -330,13 +332,14 @@ def main():
     ap.add_argument("--out-dir", default=".")
     ap.add_argument("--ref-dir", default="")
     ap.add_argument("--timeout", type=int, default=900)
+    ap.add_argument("--only-kang", action="store_true", help="run only kangd3 and kangd3_fp64 implementations")
     args = ap.parse_args()
     if args.worker:
         worker_mode(args.impl, args.struct, args.k, Path(args.force_out) if args.force_out else None)
     else:
         out_d = Path(args.out_dir).resolve()
         ref_d = Path(args.ref_dir).resolve() if args.ref_dir else (out_d.parent / "ref_fp64")
-        run_driver(args.group, out_d, args.timeout, ref_d)
+        run_driver(args.group, out_d, args.timeout, ref_d, only_kang=args.only_kang)
 
 
 if __name__ == "__main__":

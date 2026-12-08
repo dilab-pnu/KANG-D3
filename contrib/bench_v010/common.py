@@ -14,7 +14,7 @@ from pathlib import Path
 from statistics import median
 from typing import Any
 
-VERSION = "0.1.0"
+VERSION = os.environ.get("KANGD3_BENCH_VERSION", "0.1.0")
 CUTOFF = 50.2021628
 CN_CUTOFF = 21.1670904
 RCUT3 = 21.1670904
