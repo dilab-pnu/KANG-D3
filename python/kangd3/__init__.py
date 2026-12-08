@@ -179,6 +179,8 @@ class D3:
                 raise ValueError("rcut3 must be finite and positive")
             if r3 > float(cn_cutoff) * (1.0 + 1e-12):
                 raise ValueError(f"rcut3 ({r3}) must not exceed cn_cutoff ({cn_cutoff})")
+            if r3 > float(cn_cutoff):
+                r3 = float(cn_cutoff)
         else:
             r3 = 0.0
         self._h = None
@@ -203,6 +205,7 @@ class D3:
             self._check(self._lib.kangd3_set_atm(self._h, 1, r3))
         self._elements = None
         self._type_of = None
+        self._lut = None
 
     def __copy__(self):
         clone = D3(**self._init_kwargs)
@@ -235,18 +238,21 @@ class D3:
             return np.empty(0, dtype=np.int32)
         if raw.dtype == np.bool_ or not np.issubdtype(raw.dtype, np.integer):
             raise ValueError(f"atomic numbers must be integers, got dtype {raw.dtype}")
-        numbers = raw.astype(np.int64, copy=False)
-        elems = tuple(sorted(set(numbers.tolist())))
-        if elems[0] < 1 or elems[-1] > 94:
-            raise ValueError(f"atomic number outside 1..94 ({elems[0]}..{elems[-1]})")
+        zmin = int(raw.min())
+        zmax = int(raw.max())
+        if zmin < 1 or zmax > 94:
+            raise ValueError(f"atomic number outside 1..94 ({zmin}..{zmax})")
+        counts = np.bincount(raw, minlength=zmax + 1)
+        elems = tuple(np.flatnonzero(counts).tolist())
         if elems != self._elements:
             self._check(self._lib.kangd3_set_elements(self._h, len(elems), np.asarray(elems, dtype=np.int32)))
             self._elements = elems
             self._type_of = {z: i for i, z in enumerate(elems)}
-        lut = np.zeros(max(elems) + 1, dtype=np.int32)
-        for z, i in self._type_of.items():
-            lut[z] = i
-        return np.ascontiguousarray(lut[numbers], dtype=np.int32)
+            lut = np.full(95, -1, dtype=np.int32)
+            for z, i in self._type_of.items():
+                lut[z] = i
+            self._lut = lut
+        return np.ascontiguousarray(self._lut[raw], dtype=np.int32)
 
     @staticmethod
     def _box(positions, cell, pbc):
@@ -318,15 +324,6 @@ class D3:
             lo, hi = pos.min(axis=0) - margin, pos.max(axis=0) + margin
             return np.diag(hi - lo), lo, pbc
         origin = np.zeros(3, dtype=np.float64)
-        if not pbc.all() and len(pos) > 0:
-            frac = np.linalg.solve(lat.T, pos.T).T
-            for d in range(3):
-                if pbc[d]:
-                    continue
-                pad = margin / np.linalg.norm(lat[d])
-                lo, hi = min(frac[:, d].min(), 0.0) - pad, max(frac[:, d].max(), 1.0) + pad
-                origin = origin + lo * lat[d]
-                lat[d] = lat[d] * (hi - lo)
         return lat, origin, pbc
 
     def compute(self, numbers, positions, cell=None, pbc=False, atom_energies=False, energy=True):

@@ -24,7 +24,6 @@
 #include "error.h"
 #include "force.h"
 #include "memory.h"
-#include "neighbor.h"
 #include "update.h"
 #include "utils.h"
 
@@ -239,6 +238,7 @@ void PairD3Kang::settings(int narg, char **arg) {
         if (rcut3_ang < 0.0) rcut3_ang = std::min(rc3_dftd3, rcn_ang);
         if (rcut3_ang > rcn_ang * (1.0 + 1.0e-12))
             error->all(FLERR, "pair d3/kang: rcut3 ({:.4f} A) must not exceed cn_cutoff ({:.4f} A)", rcut3_ang, rcn_ang);
+        if (rcut3_ang > rcn_ang) rcut3_ang = rcn_ang;
         rthr3 = (rcut3_ang / kangd3::AU_TO_ANG) * (rcut3_ang / kangd3::AU_TO_ANG);
         if (comm->me == 0)
             utils::logmesg(lmp, "pair d3/kang: three-body (ATM) term on, cutoff {:.4f} A\n", rcut3_ang);
@@ -297,8 +297,7 @@ void PairD3Kang::init_style() {
     g.rthr3 = rthr3;
     g.timing = timing;
     g.init_device();
-
-    neighbor->add_request(this, NeighConst::REQ_FULL);     // the list is not used
+    // d3/kang builds its own GPU cell list and does not use a LAMMPS neighbor list
 }
 
 /* ---------------------------------------------------------------------- */
@@ -314,34 +313,7 @@ void PairD3Kang::compute(int eflag, int vflag) {
         domain->xy, domain->yprd, 0.0,
         domain->xz, domain->yz, domain->zprd};
     const int periodic[3] = {domain->xperiodic, domain->yperiodic, domain->zperiodic};
-    double origin[3] = {domain->boxlo[0], domain->boxlo[1], domain->boxlo[2]};
-    if (!periodic[0] || !periodic[1] || !periodic[2]) {
-        /* non-periodic directions: atoms may have left the (shrink-wrapped or fixed) box between reneighborings,
-           and the cell list assumes that all atoms lie inside it, so stretch the box over the atoms plus a margin */
-        double fmin[3] = {0.0, 0.0, 0.0}, fmax[3] = {1.0, 1.0, 1.0};
-        double **x = atom->x;
-        for (int i = 0; i < n; i++) {
-            const double fz = (x[i][2] - origin[2]) / lat[8];
-            const double fy = (x[i][1] - origin[1] - lat[7] * fz) / lat[4];
-            const double fx = (x[i][0] - origin[0] - lat[3] * fy - lat[6] * fz) / lat[0];
-            const double fr[3] = {fx, fy, fz};
-            for (int d = 0; d < 3; d++) {
-                fmin[d] = std::min(fmin[d], fr[d]);
-                fmax[d] = std::max(fmax[d], fr[d]);
-            }
-        }
-        const double margin = 1.0;      // Angstrom
-        for (int d = 0; d < 3; d++) {
-            if (periodic[d]) continue;
-            double *row = &lat[3 * d];
-            const double len = std::sqrt(row[0] * row[0] + row[1] * row[1] + row[2] * row[2]);
-            const double lo = fmin[d] - margin / len, hi = fmax[d] + margin / len;
-            for (int k = 0; k < 3; k++) {
-                origin[k] += lo * row[k];
-                row[k] *= (hi - lo);
-            }
-        }
-    }
+    const double origin[3] = {domain->boxlo[0], domain->boxlo[1], domain->boxlo[2]};
     type0.resize(n);
     for (int i = 0; i < n; i++) type0[i] = atom->type[i] - 1;
     const bool need_ev = eflag_either || vflag_either;      // otherwise the 7n energy/virial values stay on the GPU

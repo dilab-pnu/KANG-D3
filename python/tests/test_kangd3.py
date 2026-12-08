@@ -20,7 +20,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE.parent.parent / "test"))
-from kangd3 import D3, __version__                     # noqa: E402
+from kangd3 import D3, KangD3Calculator, __version__     # noqa: E402
 from structures import struct_interface, struct_triclinic_small   # noqa: E402
 
 AU = 0.52917726
@@ -355,6 +355,68 @@ def run_suite(device="gpu"):
     assert d_c_atm._lib.kangd3_set_atm(d_c_atm._h, 1, -1.0) == 0
     e_atm_neg = d_c_atm.compute(n_t, p_t, c_t, pbc_t)["energy"]
     report("C API rcut3 <= 0 uses default", abs(e_atm_neg - e_atm_pos), 1e-12)
+
+    # ATM forces-only (energy=False) must match energy=True forces within working-precision tolerance
+    for prec, tol_nf in (("fp64", 1e-12), ("fp32", 1e-5)):
+        d_atm_noev = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision=prec, kernel="block", atm=True, device=device)
+        r_ev = d_atm_noev.compute(n_t, p_t, c_t, pbc_t, energy=True)
+        r_noev = d_atm_noev.compute(n_t, p_t, c_t, pbc_t, energy=False)
+        report(f"ATM forces-only ({prec}) vs full forces", np.abs(r_noev["forces"] - r_ev["forces"]).max() / np.abs(r_ev["forces"]).max(), tol_nf)
+        report(f"ATM forces-only ({prec}) energy is NaN", 0.0 if np.isnan(r_noev["energy"]) else 1.0, 0.5)
+
+    # rcut3 within 1e-12 boundary tolerance above cn_cutoff succeeds and matches rcut3 == cn_cutoff
+    e_rc3_exact = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", atm=True, rcut3=rcn, device=device).compute(n_t, p_t, c_t, pbc_t)["energy"]
+    e_rc3_tol = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", atm=True, rcut3=rcn * (1.0 + 5e-13), device=device).compute(n_t, p_t, c_t, pbc_t)["energy"]
+    report("rcut3 within 1e-12 tolerance matches cn_cutoff", abs(e_rc3_tol - e_rc3_exact), 1e-12)
+
+    # Direct C API call: non-periodic triclinic atoms outside [origin, origin + lat] must match shifted-inside reference
+    d_c_tri = D3("bj", "pbe", cutoff=25.0, cn_cutoff=15.0, precision="fp64", device=device)
+    tri_nums = np.array([13, 13, 6, 6], dtype=np.int32)
+    tri_lat = np.array([[20.0, 0.0, 0.0], [30.0, 10.0, 0.0], [0.0, 0.0, 15.0]], dtype=np.float64)
+    tri_orig = np.zeros(3, dtype=np.float64)
+    tri_pbc = np.array([1, 0, 0], dtype=np.int32)
+    tri_pos_out = np.array([[1.0, -24.0, 2.0], [1.5, -18.5, 3.0], [5.0, -20.0, 2.5], [10.0, -15.0, 4.0]], dtype=np.float64)
+    tri_pos_in = tri_pos_out + np.array([0.0, 26.0, 0.0])
+    tri_types = d_c_tri._types(tri_nums)
+    e_out, e_in = ctypes.c_double(0.0), ctypes.c_double(0.0)
+    f_out, f_in = np.zeros_like(tri_pos_out), np.zeros_like(tri_pos_in)
+    assert d_c_tri._lib.kangd3_compute(d_c_tri._h, len(tri_pos_out), tri_pos_out, tri_types, tri_lat, tri_orig, tri_pbc, ctypes.byref(e_out), f_out, None, None) == 0
+    tri_lat_big = tri_lat.copy()
+    tri_lat_big[1] *= 3.0
+    assert d_c_tri._lib.kangd3_compute(d_c_tri._h, len(tri_pos_in), tri_pos_in, tri_types, tri_lat_big, tri_orig, tri_pbc, ctypes.byref(e_in), f_in, None, None) == 0
+    report("C API non-periodic triclinic outside box |dE|", abs(e_out.value - e_in.value), 1e-12)
+    report("C API non-periodic triclinic outside box |dF|", np.abs(f_out - f_in).max(), 1e-12)
+
+    # Auto-tuner reset after completion must re-enter tuning on option/method/cutoff changes
+    if device == "gpu":
+        n_if, p_if, c_if, pbc_if = struct_interface(True)
+        d_tune = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp32", kernel="auto", device="gpu")
+        for _ in range(3000):
+            d_tune.compute(n_if, p_if, c_if, pbc_if)
+            if not d_tune.tuning:
+                break
+        report("kernel auto finishes tuning", 0.0 if not d_tune.tuning else 1.0, 0.5)
+        for label, setter in [
+            ("set_cutoffs", lambda: d_tune._lib.kangd3_set_cutoffs(d_tune._h, rc - 1.0, rcn)),
+            ("set_method", lambda: d_tune._lib.kangd3_set_method(d_tune._h, b"original", b"pbe")),
+            ("set_atm", lambda: d_tune._lib.kangd3_set_atm(d_tune._h, 1, 10.0)),
+        ]:
+            assert setter() == 0
+            still_tuning_before = d_tune.tuning
+            d_tune.compute(n_if, p_if, c_if, pbc_if)
+            still_tuning_after = d_tune.tuning
+            report(f"auto-tuner resets after {label}", 0.0 if (still_tuning_before and still_tuning_after) else 1.0, 0.5)
+
+    # ASE KangD3Calculator check (when ASE is installed)
+    if KangD3Calculator is not None:
+        from ase import Atoms
+        atoms = Atoms(numbers=n_t, positions=p_t, cell=c_t, pbc=pbc_t)
+        atoms.calc = KangD3Calculator("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", device=device)
+        r_ref_ase = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", device=device).compute(n_t, p_t, c_t, pbc_t, atom_energies=True)
+        report("ASE KangD3Calculator energy", abs(atoms.get_potential_energy() - r_ref_ase["energy"]), 1e-12)
+        report("ASE KangD3Calculator forces", np.abs(atoms.get_forces() - r_ref_ase["forces"]).max(), 1e-12)
+        report("ASE KangD3Calculator stress", np.abs(atoms.get_stress() - r_ref_ase["stress"]).max(), 1e-12)
+        report("ASE KangD3Calculator energies", np.abs(atoms.get_potential_energies() - r_ref_ase["energies"]).max(), 1e-12)
 
     return ok
 
