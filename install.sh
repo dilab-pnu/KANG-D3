@@ -34,7 +34,12 @@ MARK='# KANG-D3 pair d3/kang'
 # pair_d3_kang.cu is compiled with fused multiply-add (--fmad=true: up to 6 % faster on an RTX 4090,
 # same fp32 accuracy against fp64). KANGD3_FMAD=false bash install.sh ... switches it off.
 FMAD=${KANGD3_FMAD:-true}
-apply_fmad() { sed -i -E "/pair_d3_kang\.cu/,+2 s/--fmad=(true|false)/--fmad=$FMAD/" "$CM"; echo "pair_d3_kang.cu: --fmad=$FMAD"; }
+apply_fmad() {
+    local tmp="$CM.tmp_kangd3"
+    sed -E "s/--fmad=(true|false);--expt-relaxed-constexpr/--fmad=$FMAD;--expt-relaxed-constexpr/" "$CM" > "$tmp"
+    mv "$tmp" "$CM"
+    echo "pair_d3_kang.cu: --fmad=$FMAD"
+}
 if grep -qF "$MARK" "$CM"; then
     apply_fmad
     echo "CMakeLists.txt: d3/kang block already present. Re-run cmake and rebuild LAMMPS."
@@ -43,10 +48,10 @@ fi
 
 if grep -qF '# SevenNet GPU D3' "$CM" && grep -qF 'target_link_libraries(lammps PRIVATE CUDA::cudart CUDA::cuda_driver)' "$CM"; then
     cp "$CM" "$CM.bak_kangd3"
-    python3 - "$CM" "$MARK" <<'PY'
+    python3 - "$CM" "$MARK" "$FMAD" <<'PY'
 import sys
 from pathlib import Path
-p, mark = Path(sys.argv[1]), sys.argv[2]
+p, mark, fmad = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 s = p.read_text()
 anchor = 'target_link_libraries(lammps PRIVATE CUDA::cudart CUDA::cuda_driver)'
 assert s.count(anchor) == 1, 'expected exactly one SevenNet D3 link line'
@@ -54,11 +59,12 @@ block = f'''
 {mark}
 target_sources(lammps PRIVATE ${{LAMMPS_SOURCE_DIR}}/pair_d3_kang.cu)
 set_source_files_properties(${{LAMMPS_SOURCE_DIR}}/pair_d3_kang.cu
-  PROPERTIES COMPILE_OPTIONS "--fmad=false;--expt-relaxed-constexpr")
+  PROPERTIES COMPILE_OPTIONS "--fmad={fmad};--expt-relaxed-constexpr")
 '''
 p.write_text(s.replace(anchor, anchor + '\n' + block))
 PY
     echo "CMakeLists.txt: added pair_d3_kang.cu after the SevenNet GPU D3 block (backup: $CM.bak_kangd3)."
+    echo "pair_d3_kang.cu: --fmad=$FMAD"
 elif grep -qE '\$\{LAMMPS_SOURCE_DIR\}(/\*\.cu|/[^/)]*\]\*\.cu)"?\)' "$CM"; then
     echo "CMakeLists.txt globs src/*.cu: nothing to add."
 else
@@ -105,8 +111,8 @@ if(CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA")
 endif()
 target_link_libraries(lammps PRIVATE CUDA::cudart)
 CMAKE
+    apply_fmad
     echo "CMakeLists.txt: appended a block that enables CUDA and builds pair_d3_kang.cu (backup: $CM.bak_kangd3)."
     echo "Configure with -D CMAKE_CUDA_ARCHITECTURES=<arch>, e.g. 89 for RTX 4090."
 fi
-apply_fmad
 echo "Re-run cmake and rebuild LAMMPS."

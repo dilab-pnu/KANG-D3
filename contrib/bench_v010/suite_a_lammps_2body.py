@@ -41,7 +41,7 @@ def measured_steps_for_tier(tier: str) -> int:
 def build_variant_specs(home: Path) -> list[dict]:
     builds = home / "lammps" / "builds"
     mpirun = os.environ.get("KANGD3_MPIRUN") or shutil.which("mpirun") or "mpirun"
-    d3_lmp = builds / "d3only-v010-sm89" / "install" / "bin" / "lmp"
+    d3_lmp = Path(os.environ.get("KANGD3_D3_LMP", str(builds / "d3only-v010-sm89" / "install" / "bin" / "lmp")))
     return [
         {
             "name": "kang-fp32",
@@ -105,6 +105,7 @@ def main():
     ap.add_argument("--struct", required=True, choices=sorted(STRUCTS))
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--timeout", type=int, default=900)
+    ap.add_argument("--only-kang", action="store_true", help="run only kang-fp32 and kang-fp64 variants")
     args = ap.parse_args()
 
     out_dir = Path(args.out_dir).resolve()
@@ -112,6 +113,8 @@ def main():
     spec = STRUCTS[args.struct]
     home = Path.home()
     variants = build_variant_specs(home)
+    if args.only_kang:
+        variants = [v for v in variants if v["name"].startswith("kang-")]
 
     bins = {v["name"]: v["lmp"] for v in variants}
     write_manifest(out_dir, f"suite_a_{args.struct}", binaries=bins, extra={"struct": args.struct, "timeout_s": args.timeout})

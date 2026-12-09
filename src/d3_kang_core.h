@@ -231,31 +231,71 @@ struct CellGrid {
             !std::isfinite(cell_width) || !(cell_width > 0.0))
             throw std::runtime_error("cutoffs and cell width must be finite and positive");
         n = natoms;
+        double orig[3];
         for (int d = 0; d < 3; d++) {
             periodic[d] = periodic_in[d];
             if (!std::isfinite(origin_ang[d])) throw std::runtime_error("non-finite box origin");
+            orig[d] = origin_ang[d] / AU_TO_ANG;
         }
         for (int k = 0; k < 9; k++) {
             if (!std::isfinite(lat_ang[k])) throw std::runtime_error("non-finite lattice vector");
             lat[k] = lat_ang[k] / AU_TO_ANG;
         }
 
-        const double *a = lat, *b = lat + 3, *c = lat + 6;
-        double bc[3], ca[3], ab[3];
-        cross(b, c, bc); cross(c, a, ca); cross(a, b, ab);
-        const double vol = a[0] * bc[0] + a[1] * bc[1] + a[2] * bc[2];
-        const double nbc = norm(bc), nca = norm(ca), nab = norm(ab);
-        if (!std::isfinite(vol) || std::fabs(vol) <= 1.0e-12 || !(nbc > 0.0) || !(nca > 0.0) || !(nab > 0.0))
-            throw std::runtime_error("degenerate or non-finite lattice");
-        // inverse lattice: frac_d = (x - origin) . inv[d]
-        double inv[9];
-        for (int k = 0; k < 3; k++) {
-            inv[k] = bc[k] / vol;
-            inv[3 + k] = ca[k] / vol;
-            inv[6 + k] = ab[k] / vol;
+        // inverse lattice (frac_d = (x - orig) . inv[d]) and perpendicular heights h[3]
+        auto compute_metric = [&](double inv_out[9], double h_out[3]) {
+            const double *a = lat, *b = lat + 3, *c = lat + 6;
+            double bc[3], ca[3], ab[3];
+            cross(b, c, bc); cross(c, a, ca); cross(a, b, ab);
+            const double vol = a[0] * bc[0] + a[1] * bc[1] + a[2] * bc[2];
+            const double nbc = norm(bc), nca = norm(ca), nab = norm(ab);
+            if (!std::isfinite(vol) || std::fabs(vol) <= 1.0e-12 || !(nbc > 0.0) || !(nca > 0.0) || !(nab > 0.0))
+                throw std::runtime_error("degenerate or non-finite lattice");
+            for (int k = 0; k < 3; k++) {
+                inv_out[k] = bc[k] / vol;
+                inv_out[3 + k] = ca[k] / vol;
+                inv_out[6 + k] = ab[k] / vol;
+            }
+            h_out[0] = std::fabs(vol) / nbc;
+            h_out[1] = std::fabs(vol) / nca;
+            h_out[2] = std::fabs(vol) / nab;
+        };
+        double inv[9], h[3];
+        compute_metric(inv, h);
+
+        if (n > 0 && (!periodic[0] || !periodic[1] || !periodic[2])) {
+            /* Non-periodic directions: build_offsets() relies on every atom having u[d] in [0, 1].
+               If any atom lies outside [0, 1] along a non-periodic axis, stretch that axis over
+               all atoms plus a 1 Angstrom margin (holds for LAMMPS, Python, and C API alike). */
+            double fmin[3] = {0.0, 0.0, 0.0}, fmax[3] = {1.0, 1.0, 1.0};
+            for (int i = 0; i < n; i++) {
+                const size_t base = 3 * static_cast<size_t>(i);
+                const double rx = (x_ang[base] - origin_ang[0]) / AU_TO_ANG;
+                const double ry = (x_ang[base + 1] - origin_ang[1]) / AU_TO_ANG;
+                const double rz = (x_ang[base + 2] - origin_ang[2]) / AU_TO_ANG;
+                for (int d = 0; d < 3; d++) {
+                    if (periodic[d]) continue;
+                    const double s = rx * inv[3 * d] + ry * inv[3 * d + 1] + rz * inv[3 * d + 2];
+                    if (!std::isfinite(s)) throw std::runtime_error("non-finite atom coordinate");
+                    if (s < fmin[d]) fmin[d] = s;
+                    if (s > fmax[d]) fmax[d] = s;
+                }
+            }
+            bool stretched = false;
+            const double margin = 1.0 / AU_TO_ANG;
+            for (int d = 0; d < 3; d++) {
+                if (periodic[d] || (fmin[d] >= 0.0 && fmax[d] <= 1.0)) continue;
+                double *row = &lat[3 * d];
+                const double len = norm(row);
+                const double lo = fmin[d] - margin / len, hi = fmax[d] + margin / len;
+                for (int k = 0; k < 3; k++) {
+                    orig[k] += lo * row[k];
+                    row[k] *= (hi - lo);
+                }
+                stretched = true;
+            }
+            if (stretched) compute_metric(inv, h);
         }
-        // perpendicular heights of the box along each lattice direction
-        const double h[3] = {std::fabs(vol) / nbc, std::fabs(vol) / nca, std::fabs(vol) / nab};
 
         for (int d = 0; d < 3; d++) {
             const double q = std::floor(h[d] / cell_width);
@@ -278,13 +318,17 @@ struct CellGrid {
         std::vector<int> &cxyz_unsorted = cxyz_u_;
         std::vector<double> &xrel_unsorted = xrel_u_;
         cell_start.assign(ncells + 1, 0);
+        for (int k = 0; k < 3; k++) { xrel_lo[k] = 1.0e300; xrel_hi[k] = -1.0e300; }
+        const double orig_ang_eff[3] = {orig[0] * AU_TO_ANG, orig[1] * AU_TO_ANG, orig[2] * AU_TO_ANG};
         for (int i = 0; i < n; i++) {
+            const size_t base = 3 * static_cast<size_t>(i);
+            const double rx = (x_ang[base] - orig_ang_eff[0]) / AU_TO_ANG;
+            const double ry = (x_ang[base + 1] - orig_ang_eff[1]) / AU_TO_ANG;
+            const double rz = (x_ang[base + 2] - orig_ang_eff[2]) / AU_TO_ANG;
             double u[3];
             int ci[3];
             for (int d = 0; d < 3; d++) {
-                double s = 0.0;
-                for (int k = 0; k < 3; k++)
-                    s += (x_ang[3 * static_cast<size_t>(i) + k] - origin_ang[k]) / AU_TO_ANG * inv[3 * d + k];
+                double s = rx * inv[3 * d] + ry * inv[3 * d + 1] + rz * inv[3 * d + 2];
                 if (!std::isfinite(s)) throw std::runtime_error("non-finite atom coordinate");
                 if (periodic[d]) s -= std::floor(s);
                 const double sc = s * nc[d];
@@ -294,9 +338,11 @@ struct CellGrid {
             cid[i] = (ci[0] * nc[1] + ci[1]) * nc[2] + ci[2];
             cell_start[cid[i] + 1]++;
             for (int k = 0; k < 3; k++) {
-                cxyz_unsorted[3 * static_cast<size_t>(i) + k] = ci[k];
-                xrel_unsorted[3 * static_cast<size_t>(i) + k] =
-                    u[0] * cellvec[k] + u[1] * cellvec[3 + k] + u[2] * cellvec[6 + k];
+                const double xv = u[0] * cellvec[k] + u[1] * cellvec[3 + k] + u[2] * cellvec[6 + k];
+                cxyz_unsorted[base + k] = ci[k];
+                xrel_unsorted[base + k] = xv;
+                if (xv < xrel_lo[k]) xrel_lo[k] = xv;
+                if (xv > xrel_hi[k]) xrel_hi[k] = xv;
             }
         }
         for (int cidx = 0; cidx < ncells; cidx++) cell_start[cidx + 1] += cell_start[cidx];
@@ -312,19 +358,13 @@ struct CellGrid {
             const int s = fill[cid[i]]++;
             order[s] = i;
             type[s] = type0[i];
+            const size_t sb = 3 * static_cast<size_t>(s);
+            const size_t ib = 3 * static_cast<size_t>(i);
             for (int k = 0; k < 3; k++) {
-                cxyz[3 * static_cast<size_t>(s) + k] = cxyz_unsorted[3 * static_cast<size_t>(i) + k];
-                xrel[3 * static_cast<size_t>(s) + k] = xrel_unsorted[3 * static_cast<size_t>(i) + k];
+                cxyz[sb + k] = cxyz_unsorted[ib + k];
+                xrel[sb + k] = xrel_unsorted[ib + k];
             }
         }
-
-        for (int k = 0; k < 3; k++) { xrel_lo[k] = 1.0e300; xrel_hi[k] = -1.0e300; }
-        for (int i = 0; i < n; i++)
-            for (int k = 0; k < 3; k++) {
-                const double xv = xrel[3 * static_cast<size_t>(i) + k];
-                if (xv < xrel_lo[k]) xrel_lo[k] = xv;
-                if (xv > xrel_hi[k]) xrel_hi[k] = xv;
-            }
 
         std::vector<double> key(cellvec, cellvec + 9);
         for (int d = 0; d < 3; d++) { key.push_back(nc[d]); key.push_back(periodic[d]); }
@@ -489,6 +529,17 @@ KANGD3_FN float d3_sqrt(float x) { return sqrtf(x); }
 KANGD3_FN double d3_sqrt(double x) { return sqrt(x); }
 KANGD3_FN float d3_cbrt(float x) { return cbrtf(x); }
 KANGD3_FN double d3_cbrt(double x) { return cbrt(x); }
+#ifdef __CUDA_ARCH__
+KANGD3_FN float d3_rsqrt(float x) { return rsqrtf(x); }
+KANGD3_FN double d3_rsqrt(double x) { return rsqrt(x); }
+KANGD3_FN float d3_rcbrt(float x) { return rcbrtf(x); }
+KANGD3_FN double d3_rcbrt(double x) { return rcbrt(x); }
+#else
+KANGD3_FN float d3_rsqrt(float x) { return 1.0f / sqrtf(x); }
+KANGD3_FN double d3_rsqrt(double x) { return 1.0 / sqrt(x); }
+KANGD3_FN float d3_rcbrt(float x) { return 1.0f / cbrtf(x); }
+KANGD3_FN double d3_rcbrt(double x) { return 1.0 / cbrt(x); }
+#endif
 
 /* Map (cell of atom) + (offset k) to the index of the neighbor cell.
    Periodic directions wrap; the displacement already carries the unwrapped
@@ -622,10 +673,12 @@ KANGD3_FN void atom_weights(const View<R> &v, int i) {
 /* ---- pass 3: two-body energy, force and virial with C6 held fixed; also dE/dCN_i ----
    Every ordered pair (i, j, image) is visited from atom i, so each atom writes
    only its own outputs. Energy and virial get the factor 1/2. */
-/* accumulator of pass 3: energy, dE/dCN_i, force (3), virial (6) */
+/* accumulator of pass 3: energy, dE/dCN_i, force (3), virial (6) [or dc6i + force (3) when NOEV] */
 constexpr int VDW_NACC = 11;
-/* accumulator of pass 4: force (3), virial (6) */
+constexpr int VDW_NACC_NOEV = 4;
+/* accumulator of pass 4: force (3), virial (6) [or force (3) when NOEV] */
 constexpr int CNF_NACC = 9;
+constexpr int CNF_NACC_NOEV = 3;
 
 /* OPT is a compile-time choice (no branch in the loops): bit 0 = BJ pair term without sqrt
    (results change in the last digits), bit 1 = skip neighbor cells out of range of atom i
@@ -767,13 +820,23 @@ KANGD3_FN void vdw_partial(const View<R> &v, int i, int o0, int ostride, double 
         }
     }
 
-    acc[0] = e; acc[1] = dc6i;
-    for (int c = 0; c < 3; c++) acc[2 + c] = f[c];
-    for (int c = 0; c < 6; c++) acc[5 + c] = s[c];
+    if (OPT & VDW_OPT_NOEV) {
+        acc[0] = dc6i;
+        for (int c = 0; c < 3; c++) acc[1 + c] = f[c];
+    } else {
+        acc[0] = e; acc[1] = dc6i;
+        for (int c = 0; c < 3; c++) acc[2 + c] = f[c];
+        for (int c = 0; c < 6; c++) acc[5 + c] = s[c];
+    }
 }
 
-template <typename R>
+template <int OPT = 0, typename R>
 KANGD3_FN void vdw_write(const View<R> &v, int i, const double *acc) {
+    if (OPT & VDW_OPT_NOEV) {
+        v.dc6i[i] = static_cast<R>(acc[0]);
+        v.f[3 * i] = acc[1]; v.f[3 * i + 1] = acc[2]; v.f[3 * i + 2] = acc[3];
+        return;
+    }
     v.dc6i[i] = static_cast<R>(acc[1]);
     v.f[3 * i] = acc[2]; v.f[3 * i + 1] = acc[3]; v.f[3 * i + 2] = acc[4];
     if (!v.ev) return;                                  // forces only (energy = False): no energy/virial buffer
@@ -784,9 +847,10 @@ KANGD3_FN void vdw_write(const View<R> &v, int i, const double *acc) {
 
 template <int OPT, typename R>
 KANGD3_FN void atom_vdw(const View<R> &v, int i) {
-    double acc[VDW_NACC];
+    constexpr int NACC = (OPT & VDW_OPT_NOEV) ? VDW_NACC_NOEV : VDW_NACC;
+    double acc[NACC];
     vdw_partial<OPT>(v, i, 0, 1, acc);
-    vdw_write(v, i, acc);
+    vdw_write<OPT>(v, i, acc);
 }
 
 /* ---- pass 3b: three-body (ATM) term, optional ----
@@ -800,44 +864,52 @@ constexpr double ATM_SR9 = 4.0 / 3.0;
 constexpr double ATM_SIGN = 1.0;           // E > 0 for an equilateral triple (repulsive); sign fixed against simple-dftd3
 
 /* Energy E of one triple and its derivatives with respect to a, b, c (Ea, Eb, Ec).
-   r0prod = r0_ij r0_ik r0_jk. */
-template <typename R>
-KANGD3_FN void atm_triple_term(R a, R b, R c, R sr, R c9, R &E, R &Ea, R &Eb, R &Ec) {
+   ia = 1/a and ib = 1/b are precomputed per neighbor; NOEV = 1 skips Ec (virial only). */
+template <int NOEV = 0, typename R>
+KANGD3_FN void atm_triple_term(R a, R ia, R b, R ib, R c, R sr, R c9, R &E, R &Ea, R &Eb, R &Ec) {
     const R one = static_cast<R>(1.0);
-    const R P = a * b * c, iP = one / P;
+    const R P = a * b * c;
+    const R ic = one / c;
+    const R iP = ia * ib * ic;
     const R X = a + b - c, Y = a - b + c, Z = -a + b + c;
     const R N = X * Y * Z;
     const R G = one + static_cast<R>(0.375) * N * iP;
-    const R pm32 = iP / d3_sqrt(P);                         // P^-3/2
-    const R q = sr * sr / d3_cbrt(P);
+    const R pm32 = iP * d3_rsqrt(P);                        // P^-3/2
+    const R q = (sr * sr) * d3_rcbrt(P);
     const R q2 = q * q, q4 = q2 * q2;
     const R u = static_cast<R>(6.0) * q4 * q4;              // 6 (sr9 R0av / rbar)^16
     const R f = one / (one + u);
-    E = c9 * f * G * pm32;
+    const R F = G * pm32;
+    E = c9 * f * F;
     const R YZ = Y * Z, XZ = X * Z, XY = X * Y;
-    const R dNa = YZ + XZ - XY, dNb = YZ - XZ + XY, dNc = -YZ + XZ + XY;
+    const R dNa = YZ + XZ - XY, dNb = YZ - XZ + XY;
     const R k = static_cast<R>(0.375) * iP, g15 = static_cast<R>(1.5) * G;
-    const R f2u = f * f * u * static_cast<R>(8.0 / 3.0);
-    const R ia = one / a, ib = one / b, ic = one / c;
+    // Guard u == +Inf (f == 0 -> 0*Inf = NaN) and avoid f*f underflow via f * (f * u).
+    const R f2u = (f == static_cast<R>(0)) ? static_cast<R>(0) : (f * (f * u) * static_cast<R>(8.0 / 3.0));
     const R dFa = pm32 * (k * (dNa - N * ia) - g15 * ia);
     const R dFb = pm32 * (k * (dNb - N * ib) - g15 * ib);
-    const R dFc = pm32 * (k * (dNc - N * ic) - g15 * ic);
-    const R F = G * pm32;
     Ea = c9 * (f2u * ia * F + f * dFa);
     Eb = c9 * (f2u * ib * F + f * dFb);
-    Ec = c9 * (f2u * ic * F + f * dFc);
+    if (!NOEV) {
+        const R dNc = -YZ + XZ + XY;
+        const R dFc = pm32 * (k * (dNc - N * ic) - g15 * ic);
+        Ec = c9 * (f2u * ic * F + f * dFc);
+    }
 }
 
-/* Neighbor of atom i inside the ATM cutoff: displacement, type, index, C6_ij and dC6_ij/dCN_i. */
+/* Neighbor of atom i inside the ATM cutoff: displacement, precomputed r^2 and 1/r^2,
+   C6_ij, dC6_ij/(C6_ij dCN_i), cbrt(r0_ij), type, and sorted index. */
 template <typename R>
 struct AtmNb {
-    R x, y, z;
+    R x, y, z, r2, ir2;
+    R c6, dc6r, r0c_it;
     int t, j;
-    R c6, dc6;
 };
 
-/* accumulator of pass 3b (same layout as pass 3): energy/3, dc6i = -dE/dCN_i, force (3), virial (6) */
+/* accumulator of pass 3b (same layout as pass 3): energy/3, dc6i = -dE/dCN_i, force (3), virial (6)
+   [or dc6i + force (3) when NOEV = 1] */
 constexpr int ATM_NACC = 11;
+constexpr int ATM_NACC_NOEV = 4;
 
 /* Neighbors of atom i with r_ij^2 <= rthr3, over the cell offsets o0, o0 + ostride, ...
    FILL = false only counts them; FILL = true writes them to out[base], out[base + 1], ... in
@@ -864,13 +936,18 @@ KANGD3_FN unsigned long long atm_gather(const View<R> &v, int i, int o0, int ost
             if (same_image && j == i) continue;
             const Pos4<R> pj = v.pos[j];
             const R dx = pj.x + sx, dy = pj.y + sy, dz = pj.z + sz;
-            if (dx * dx + dy * dy + dz * dz > v.rthr3) continue;
+            const R r2 = dx * dx + dy * dy + dz * dz;
+            if (r2 > v.rthr3) continue;
             if (FILL && base + cnt < cap) {
                 const R *g = v.G + (static_cast<long long>(j) * v.nt + ti) * MAXC;
                 R c6 = 0, dc6 = 0;
                 for (int a = 0; a < mi; a++) { c6 += pi[a] * g[a]; dc6 += dpi[a] * g[a]; }
                 AtmNb<R> &nb = out[base + cnt];
-                nb.x = dx; nb.y = dy; nb.z = dz; nb.t = pj.t; nb.j = j; nb.c6 = c6; nb.dc6 = dc6;
+                nb.x = dx; nb.y = dy; nb.z = dz;
+                nb.r2 = r2; nb.ir2 = static_cast<R>(1.0) / r2;
+                nb.c6 = c6; nb.dc6r = (c6 > static_cast<R>(0)) ? (dc6 / c6) : static_cast<R>(0);
+                nb.r0c_it = v.r0c[ti * v.nt + pj.t];
+                nb.t = pj.t; nb.j = j;
             }
             cnt++;
         }
@@ -878,45 +955,57 @@ KANGD3_FN unsigned long long atm_gather(const View<R> &v, int i, int o0, int ost
     return cnt;
 }
 
-/* One triple (i, A, B) seen from atom i; pa = the p weights of atom A.j. Adds to acc (ATM_NACC)
-   and returns false when A and B are farther apart than the cutoff. */
-template <typename R, typename Acc = R>
-KANGD3_FN bool atm_triple(const View<R> &v, int ti, const AtmNb<R> &A, const AtmNb<R> &B, const R *pa, Acc *acc) {
+/* One triple (i, A, B) seen from atom i; pa = the p weights of atom A.j, sr_a = ATM_SR9 * A.r0c_it.
+   Adds to acc (ATM_NACC or ATM_NACC_NOEV) and returns false when A and B are farther apart than the cutoff. */
+template <typename R, typename Acc = R, int NOEV = 0>
+KANGD3_FN bool atm_triple(const View<R> &v, const AtmNb<R> &A, const AtmNb<R> &B, const R *pa, R sr_a, int mj, Acc *acc) {
     const R ex = B.x - A.x, ey = B.y - A.y, ez = B.z - A.z;
     const R c2 = ex * ex + ey * ey + ez * ez;
     if (c2 > v.rthr3) return false;
-    const R a2 = A.x * A.x + A.y * A.y + A.z * A.z;
-    const R b2 = B.x * B.x + B.y * B.y + B.z * B.z;
     // C6 of the pair (j, k)
     const R *gk = v.G + (static_cast<long long>(B.j) * v.nt + A.t) * MAXC;
-    const int mj = v.mxc[A.t];
     R c6jk = 0;
     for (int a = 0; a < mj; a++) c6jk += pa[a] * gk[a];
-    const R sr = static_cast<R>(ATM_SR9) * v.r0c[ti * v.nt + A.t] * v.r0c[ti * v.nt + B.t] * v.r0c[A.t * v.nt + B.t];
+    const R sr = sr_a * B.r0c_it * v.r0c[A.t * v.nt + B.t];
     const R c9 = static_cast<R>(ATM_SIGN) * v.s9 * d3_sqrt(A.c6 * B.c6 * c6jk);
-    R E, Ea, Eb, Ec;
-    atm_triple_term<R>(a2, b2, c2, sr, c9, E, Ea, Eb, Ec);
-    const R third = static_cast<R>(1.0 / 3.0);
+    R E, Ea, Eb, Ec = 0;
+    atm_triple_term<NOEV, R>(A.r2, A.ir2, B.r2, B.ir2, c2, sr, c9, E, Ea, Eb, Ec);
     const R two = static_cast<R>(2.0);
-    acc[0] += static_cast<Acc>(E * third);
     // dc6i = -dE/dCN_i;  dE/dCN_i = E/2 * (dC6_ij/C6_ij + dC6_ik/C6_ik)
-    if (A.c6 > 0 && B.c6 > 0) acc[1] -= static_cast<Acc>(static_cast<R>(0.5) * E * (A.dc6 / A.c6 + B.dc6 / B.c6));
-    acc[2] += static_cast<Acc>(two * (Ea * A.x + Eb * B.x));
-    acc[3] += static_cast<Acc>(two * (Ea * A.y + Eb * B.y));
-    acc[4] += static_cast<Acc>(two * (Ea * A.z + Eb * B.z));
-    const R sa = static_cast<R>(-2.0 / 3.0) * Ea, sb = static_cast<R>(-2.0 / 3.0) * Eb, sc = static_cast<R>(-2.0 / 3.0) * Ec;
-    acc[5] += static_cast<Acc>(sa * A.x * A.x + sb * B.x * B.x + sc * ex * ex);
-    acc[6] += static_cast<Acc>(sa * A.y * A.y + sb * B.y * B.y + sc * ey * ey);
-    acc[7] += static_cast<Acc>(sa * A.z * A.z + sb * B.z * B.z + sc * ez * ez);
-    acc[8] += static_cast<Acc>(sa * A.x * A.y + sb * B.x * B.y + sc * ex * ey);
-    acc[9] += static_cast<Acc>(sa * A.x * A.z + sb * B.x * B.z + sc * ex * ez);
-    acc[10] += static_cast<Acc>(sa * A.y * A.z + sb * B.y * B.z + sc * ey * ez);
+    const R dcn = static_cast<R>(0.5) * E * (A.dc6r + B.dc6r);
+    const R fx = two * (Ea * A.x + Eb * B.x);
+    const R fy = two * (Ea * A.y + Eb * B.y);
+    const R fz = two * (Ea * A.z + Eb * B.z);
+    if (NOEV) {
+        acc[0] -= static_cast<Acc>(dcn);
+        acc[1] += static_cast<Acc>(fx);
+        acc[2] += static_cast<Acc>(fy);
+        acc[3] += static_cast<Acc>(fz);
+    } else {
+        acc[0] += static_cast<Acc>(E * static_cast<R>(1.0 / 3.0));
+        acc[1] -= static_cast<Acc>(dcn);
+        acc[2] += static_cast<Acc>(fx);
+        acc[3] += static_cast<Acc>(fy);
+        acc[4] += static_cast<Acc>(fz);
+        const R sa = static_cast<R>(-2.0 / 3.0) * Ea, sb = static_cast<R>(-2.0 / 3.0) * Eb, sc = static_cast<R>(-2.0 / 3.0) * Ec;
+        acc[5] += static_cast<Acc>(sa * A.x * A.x + sb * B.x * B.x + sc * ex * ex);
+        acc[6] += static_cast<Acc>(sa * A.y * A.y + sb * B.y * B.y + sc * ey * ey);
+        acc[7] += static_cast<Acc>(sa * A.z * A.z + sb * B.z * B.z + sc * ez * ez);
+        acc[8] += static_cast<Acc>(sa * A.x * A.y + sb * B.x * B.y + sc * ex * ey);
+        acc[9] += static_cast<Acc>(sa * A.x * A.z + sb * B.x * B.z + sc * ex * ez);
+        acc[10] += static_cast<Acc>(sa * A.y * A.z + sb * B.y * B.z + sc * ey * ez);
+    }
     return true;
 }
 
 /* adds the result of pass 3b to the outputs of pass 3 (atom i writes only its own entries) */
-template <typename R>
+template <int NOEV = 0, typename R>
 KANGD3_FN void atm_write(const View<R> &v, int i, const double *acc) {
+    if (NOEV) {
+        v.dc6i[i] += static_cast<R>(acc[0]);
+        v.f[3 * i] += acc[1]; v.f[3 * i + 1] += acc[2]; v.f[3 * i + 2] += acc[3];
+        return;
+    }
     v.dc6i[i] += static_cast<R>(acc[1]);
     v.f[3 * i] += acc[2]; v.f[3 * i + 1] += acc[3]; v.f[3 * i + 2] += acc[4];
     if (!v.ev) return;
@@ -926,21 +1015,25 @@ KANGD3_FN void atm_write(const View<R> &v, int i, const double *acc) {
 }
 
 /* CPU version of pass 3b for atom i. Serial over triples. */
-template <typename R>
+template <int NOEV = 0, typename R>
 inline void atom_atm(const View<R> &v, int i) {
     const unsigned long long n_nb = atm_gather<R, false>(v, i, 0, 1, nullptr, 0);
     std::vector<AtmNb<R>> nb(static_cast<size_t>(n_nb));
     atm_gather<R, true>(v, i, 0, 1, nb.data(), 0, n_nb);
-    const int ti = v.pos[i].t;
-    double acc[ATM_NACC] = {0};
+    constexpr int NACC = NOEV ? ATM_NACC_NOEV : ATM_NACC;
+    double acc[NACC] = {0};
     const int n = static_cast<int>(nb.size());
-    for (int a = 0; a < n; a++)
-        for (int b = a + 1; b < n; b++) atm_triple<R, double>(v, ti, nb[a], nb[b], v.p + nb[a].j * MAXC, acc);
-    atm_write(v, i, acc);
+    for (int a = 0; a < n; a++) {
+        const R sr_a = static_cast<R>(ATM_SR9) * nb[a].r0c_it;
+        const int mj = v.mxc[nb[a].t];
+        const R *pa = v.p + nb[a].j * MAXC;
+        for (int b = a + 1; b < n; b++) atm_triple<R, double, NOEV>(v, nb[a], nb[b], pa, sr_a, mj, acc);
+    }
+    atm_write<NOEV>(v, i, acc);
 }
 
 /* ---- pass 4: force and virial from the CN dependence of C6 ---- */
-template <typename R>
+template <int NOEV = 0, typename R>
 KANGD3_FN void cnforce_partial(const View<R> &v, int i, int o0, int ostride, double *acc) {
     const Pos4<R> pi = v.pos[i];
     const R rcov_i = v.rcov[pi.t];
@@ -970,7 +1063,7 @@ KANGD3_FN void cnforce_partial(const View<R> &v, int i, int o0, int ostride, dou
             const R r2 = dx * dx + dy * dy + dz * dz;
             if (r2 > v.cnthr) continue;
 
-            const R r_rc = one / d3_sqrt(r2);
+            const R r_rc = d3_rsqrt(r2);
             const R rcov_sum = rcov_i + v.rcov[pj.t];
             const R expterm = d3_exp(-k1 * (rcov_sum * r_rc - one));
             const R dcnn = -k1 * rcov_sum * expterm / (r2 * (expterm + one) * (expterm + one));
@@ -978,30 +1071,36 @@ KANGD3_FN void cnforce_partial(const View<R> &v, int i, int o0, int ostride, dou
 
             const R vx = x1 * dx, vy = x1 * dy, vz = x1 * dz;
             if (j != i) { pfx -= vx; pfy -= vy; pfz -= vz; }
-            ps0 += vx * dx; ps1 += vy * dy; ps2 += vz * dz;
-            ps3 += vx * dy; ps4 += vx * dz; ps5 += vy * dz;
+            if (!NOEV) {
+                ps0 += vx * dx; ps1 += vy * dy; ps2 += vz * dz;
+                ps3 += vx * dy; ps4 += vx * dz; ps5 += vy * dz;
+            }
         }
         f[0] += pfx; f[1] += pfy; f[2] += pfz;
-        s[0] += ps0; s[1] += ps1; s[2] += ps2; s[3] += ps3; s[4] += ps4; s[5] += ps5;
+        if (!NOEV) {
+            s[0] += ps0; s[1] += ps1; s[2] += ps2; s[3] += ps3; s[4] += ps4; s[5] += ps5;
+        }
     }
 
     for (int c = 0; c < 3; c++) acc[c] = f[c];
-    for (int c = 0; c < 6; c++) acc[3 + c] = s[c];
+    if (!NOEV)
+        for (int c = 0; c < 6; c++) acc[3 + c] = s[c];
 }
 
-template <typename R>
+template <int NOEV = 0, typename R>
 KANGD3_FN void cnforce_write(const View<R> &v, int i, const double *acc) {
     v.f[3 * i] += acc[0]; v.f[3 * i + 1] += acc[1]; v.f[3 * i + 2] += acc[2];
-    if (!v.ev) return;                                  // forces only: no energy/virial buffer
+    if (NOEV || !v.ev) return;                          // forces only: no energy/virial buffer
     double *ev = v.ev + 7 * static_cast<long long>(i);
     for (int c = 0; c < 6; c++) ev[1 + c] += 0.5 * acc[3 + c];
 }
 
-template <typename R>
+template <int NOEV = 0, typename R>
 KANGD3_FN void atom_cnforce(const View<R> &v, int i) {
-    double acc[CNF_NACC];
-    cnforce_partial(v, i, 0, 1, acc);
-    cnforce_write(v, i, acc);
+    constexpr int NACC = NOEV ? CNF_NACC_NOEV : CNF_NACC;
+    double acc[NACC];
+    cnforce_partial<NOEV>(v, i, 0, 1, acc);
+    cnforce_write<NOEV>(v, i, acc);
 }
 
 /* ======================================================================

@@ -1,0 +1,45 @@
+version	struct	tier	k	atoms	variant	status	steady_ms_med	steady_ms_min	steady_ms_max	n_reps	warmup_steps	nsteps	peak_mib	elapsed_s	note
+0.1.1	water	T1	1	255	kang-fp32	OK	0.1834	0.1785	0.1850	3	160	100	397	0.75	
+0.1.1	water	T2	2	2040	kang-fp32	OK	1.2496	1.2492	1.2509	3	160	100	397	1.06	
+0.1.1	water	T3	3	6885	kang-fp32	OK	4.7581	4.7552	4.7596	3	90	100	397	1.70	
+0.1.1	water	T4	4	16320	kang-fp32	OK	9.2174	9.2126	9.3354	3	90	50	399	2.30	
+0.1.1	water	T5	6	55080	kang-fp32	OK	29.6138	29.6120	29.6960	3	60	50	411	4.29	
+0.1.1	water	T6	8	130560	kang-fp32	OK	54.6870	54.5228	55.1158	3	60	50	429	7.19	
+0.1.1	water	T7	12	440640	kang-fp32	OK	167.4660	167.0555	167.6175	3	60	20	495	14.96	
+0.1.1	water	T8	16	1044480	kang-fp32	OK	377.2325	377.2305	377.6630	3	60	20	627	33.01	
+0.1.1	water	T1	1	255	kang-fp64	OK	2.2423	2.2334	2.2425	3	160	100	397	1.29	
+0.1.1	water	T2	2	2040	kang-fp64	OK	16.5554	16.5506	16.5562	3	160	100	397	5.31	
+0.1.1	water	T3	3	6885	kang-fp64	OK	60.2425	60.2276	60.2479	3	90	100	399	13.61	
+0.1.1	water	T4	4	16320	kang-fp64	OK	111.4552	111.4546	111.4566	3	90	50	401	18.01	
+0.1.1	water	T5	6	55080	kang-fp64	OK	419.2260	419.1580	419.2280	3	60	50	419	50.66	
+0.1.1	water	T6	8	130560	kang-fp64	OK	853.2980	853.2660	853.7680	3	60	50	443	98.12	
+0.1.1	water	T7	12	440640	kang-fp64	OK	2776.0200	2775.5750	2779.5550	3	60	20	545	236.00	
+0.1.1	water	T8	16	1044480	kang-fp64	OK	6580.0000	6580.0000	6580.0000	1	60	20	741	557.57	
+0.1.0	water	T1	1	255	sevennet	OK	3.9652	3.7370	4.0625	3	20	100	523	1.19	
+0.1.0	water	T2	2	2040	sevennet	OK	6.4587	6.4079	6.4629	3	20	100	523	1.46	
+0.1.0	water	T3	3	6885	sevennet	OK	43.6191	43.5969	43.6280	3	20	100	779	6.11	
+0.1.0	water	T4	4	16320	sevennet	OK	316.6360	316.6260	316.6400	3	20	50	2059	23.72	
+0.1.0	water	T5	6	55080	sevennet	RUNTIME_ERR	-	-	-	0	20	50	523	0.96	Time step     : 0.001 | WARNING: No pairwise cutoff or binsize set. Atom sorting therefore disabled. (src/src/atom.cpp:2486) | WARNING: Communication cutoff is 0.0. No ghost atoms 
+0.1.0	water	T6	8	130560	sevennet	SKIP	-	-	-	0	0	0	0	0.00	prior failure
+0.1.0	water	T7	12	440640	sevennet	SKIP	-	-	-	0	0	0	0	0.00	prior failure
+0.1.0	water	T8	16	1044480	sevennet	SKIP	-	-	-	0	0	0	0	0.00	prior failure
+0.1.0	water	T1	1	255	marc-fp32	OK	142.1420	142.1250	142.3170	3	20	100	531	19.63	
+0.1.0	water	T2	2	2040	marc-fp32	OK	158.9160	158.3940	159.2450	3	20	100	807	22.22	
+0.1.0	water	T3	3	6885	marc-fp32	OK	181.1130	181.0410	181.6290	3	20	100	1591	25.68	
+0.1.0	water	T4	4	16320	marc-fp32	OK	211.3320	209.2300	211.4300	3	20	50	3401	19.67	
+0.1.0	water	T5	6	55080	marc-fp32	OK	560.0160	556.4560	561.6080	3	20	50	12401	47.94	
+0.1.0	water	T6	8	130560	marc-fp32	RUNTIME_ERR	-	-	-	0	20	50	649	7.73	"Current step  : 0 | Time step     : 0.001 | Exception: Kokkos ERROR: Cuda memory space failed to allocate 27.52 GiB (label=""neighlist:neighbors""). | Abort(1) on node 0 (rank 0 in c"
+0.1.0	water	T7	12	440640	marc-fp32	SKIP	-	-	-	0	0	0	0	0.00	prior failure
+0.1.0	water	T8	16	1044480	marc-fp32	SKIP	-	-	-	0	0	0	0	0.00	prior failure
+0.1.0	water	T1	1	255	marc-fp64	OK	498.7450	498.5660	498.9280	3	20	100	549	63.58	
+0.1.0	water	T2	2	2040	marc-fp64	OK	616.7070	616.2510	616.7690	3	20	100	931	78.59	
+0.1.0	water	T3	3	6885	marc-fp64	OK	737.2040	737.0520	737.8340	3	20	100	2107	94.10	
+0.1.0	water	T4	4	16320	marc-fp64	OK	785.7680	782.6560	790.8940	3	20	50	4497	61.35	
+0.1.0	water	T5	6	55080	marc-fp64	OK	2527.8600	2517.7400	2553.0600	3	20	50	13941	186.93	
+0.1.0	water	T6	8	130560	marc-fp64	RUNTIME_ERR	-	-	-	0	20	50	697	5.82	"Current step  : 0 | Time step     : 0.001 | Exception: Kokkos ERROR: Cuda memory space failed to allocate 30.38 GiB (label=""neighlist:neighbors""). | Abort(1) on node 0 (rank 0 in c"
+0.1.0	water	T7	12	440640	marc-fp64	SKIP	-	-	-	0	0	0	0	0.00	prior failure
+0.1.0	water	T8	16	1044480	marc-fp64	SKIP	-	-	-	0	0	0	0	0.00	prior failure
+0.1.0	water	T1	1	255	cpu-6mpi	OK	119.6480	119.5770	120.2000	3	20	100	0	15.34	
+0.1.0	water	T2	2	2040	cpu-6mpi	OK	931.4830	929.0410	1219.1600	3	20	100	0	114.69	
+0.1.0	water	T3	3	6885	cpu-6mpi	OK	3167.4300	3167.4300	3167.4300	1	20	100	0	388.15	
+0.1.0	water	T4	4	16320	cpu-6mpi	OK	6329.0800	6329.0800	6329.0800	1	20	50	0	459.03	

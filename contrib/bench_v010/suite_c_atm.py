@@ -145,7 +145,7 @@ def worker_mode(impl: str, struct: str, k: int, rcut3: float, force_out: str):
 
 
 def run_lammps_atm(out_dir: Path, timeout_s: int):
-    lmp = Path.home() / "lammps" / "builds" / "d3only-v010-sm89" / "install" / "bin" / "lmp"
+    lmp = Path(os.environ.get("KANGD3_D3_LMP", str(Path.home() / "lammps" / "builds" / "d3only-v010-sm89" / "install" / "bin" / "lmp")))
     tsv = out_dir / "suite_c_lammps_atm.tsv"
     cols = ["version", "struct", "tier", "k", "atoms", "variant", "status", "steady_ms_med", "steady_ms_min", "steady_ms_max", "n_reps", "peak_mib", "note"]
     rows: list[list] = []
@@ -213,7 +213,7 @@ def run_lammps_atm(out_dir: Path, timeout_s: int):
                 print(f"[SuiteC LAMMPS] {struct} {tier} {var}: {rows[-1][6]} {rows[-1][7]} ms peak={rows[-1][11]} MiB", flush=True)
 
 
-def run_python_atm(out_dir: Path, timeout_s: int):
+def run_python_atm(out_dir: Path, timeout_s: int, only_kang: bool = False):
     tsv = out_dir / "suite_c_python_atm.tsv"
     cols = ["version", "impl", "struct", "tier", "k", "atoms", "status", "ms_med", "ms_min", "ms_max", "n_reps", "peak_mib", "dE_atom_eV", "dF_max_eV_A", "note"]
     rows: list[list] = []
@@ -226,7 +226,7 @@ def run_python_atm(out_dir: Path, timeout_s: int):
             w.writerow(cols)
             w.writerows(rows)
 
-    impls = ["kangd3_fp64", "kangd3", "lasp_d3", "lasp_d3_fp64", "simple_dftd3", "torch_dftd"]
+    impls = ["kangd3_fp64", "kangd3"] if only_kang else ["kangd3_fp64", "kangd3", "lasp_d3", "lasp_d3_fp64", "simple_dftd3", "torch_dftd"]
     for impl in impls:
         tiers = ["T1"] if impl == "torch_dftd" else ATM_TIERS
         for struct in ("al_alkane", "water", "hea"):
@@ -322,16 +322,17 @@ def main():
     ap.add_argument("--force-out", default="")
     ap.add_argument("--out-dir", default=".")
     ap.add_argument("--timeout", type=int, default=900)
+    ap.add_argument("--only-kang", action="store_true", help="run only kangd3 and kangd3_fp64 in Python ATM")
     args = ap.parse_args()
     if args.worker:
         worker_mode(args.impl, args.struct, args.k, args.rcut3, args.force_out)
         return
     out_d = Path(args.out_dir).resolve()
     out_d.mkdir(parents=True, exist_ok=True)
-    write_manifest(out_d, "suite_c_atm", extra={"timeout_s": args.timeout})
+    write_manifest(out_d, "suite_c_atm", extra={"timeout_s": args.timeout, "only_kang": args.only_kang})
     run_rcut3_sweep(out_d, args.timeout)
     run_lammps_atm(out_d, args.timeout)
-    run_python_atm(out_d, args.timeout)
+    run_python_atm(out_d, args.timeout, only_kang=args.only_kang)
 
 
 if __name__ == "__main__":

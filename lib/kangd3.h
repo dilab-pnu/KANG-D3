@@ -48,7 +48,7 @@ KANGD3_API double kangd3_timing_atm(const kangd3_calc *c);
 KANGD3_API int kangd3_set_elements(kangd3_calc *c, int ntypes, const int *Z);
 
 /* positions [3n] (Angstrom), types [n] (0-based), lattice [9] rows a, b, c (Angstrom),
-   origin [3] (Angstrom), pbc [3] (0/1).
+   origin [3] (Angstrom), pbc [3] (0/1). Non-periodic axes are automatically extended to enclose all atoms.
    Outputs: energy (eV), forces [3n] (eV/Angstrom), virial [6] (eV; xx yy zz xy xz yz,
    sum over pairs of r_ij (x) f_ij, LAMMPS convention), atom_energy [n] (eV). Output pointers
    other than energy may be NULL. */

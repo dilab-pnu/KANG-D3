@@ -89,6 +89,14 @@ def main():
         same = r1['energy'] == r2['energy'] and (r1['forces'] == r2['forces']).all() and (r1['virial'] == r2['virial']).all()
         ok &= bool(same)
         print(f'  {prec}: bit-identical = {same}')
+        d_nf = D3(damping='bj', functional='pbe', cutoff=CUT, cn_cutoff=RC, precision=prec, kernel='block', atm=True)
+        r_ev = d_nf.compute(z, pos, cell, True, energy=True)
+        r_nf = d_nf.compute(z, pos, cell, True, energy=False)
+        rel_nf = np.abs(r_nf['forces'] - r_ev['forces']).max() / np.abs(r_ev['forces']).max()
+        tol_nf = 1e-12 if prec == 'fp64' else 1e-5
+        f_eq = bool(rel_nf < tol_nf and np.isnan(r_nf['energy']) and np.isnan(r_nf['virial']).all())
+        ok &= f_eq
+        print(f'  {prec} forces-only vs energy=True: rel_dF={rel_nf:.1e} (ok={f_eq})')
 
     print('\nrcut3 = 10 A < cn_cutoff 21.17 A (fp64) vs simple-dftd3 with the same 3-body cutoff')
     m = DispersionModel(z, pos / BOHR, lattice=cell / BOHR, periodic=np.array([True] * 3))

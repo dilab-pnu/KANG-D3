@@ -62,6 +62,7 @@ int kangd3_set_method(kangd3_calc *c, const char *damping, const char *functiona
         else if (d == "bjm" || d == "damp_bjm") type = kangd3::DAMP_BJM;
         else throw std::runtime_error("unknown damping " + d + " (bj, original, zerom, bjm)");
         if (!c->eng.set_damping(type, fn)) throw std::runtime_error("functional " + fn + " unknown for " + d);
+        c->eng.reset_tuning();
     });
 }
 
@@ -160,7 +161,9 @@ int kangd3_compute(kangd3_calc *c, int n, const double *positions, const int *ty
             c->device_ready = true;
         }
         if (g.atm) {                          // rthr3 follows the cutoffs set so far
-            const double r = c->rcut3 > 0.0 ? c->rcut3 / kangd3::AU_TO_ANG : std::min(21.1670904 / kangd3::AU_TO_ANG, std::sqrt(g.cnthr));
+            const double rn = std::sqrt(g.cnthr);
+            double r = c->rcut3 > 0.0 ? c->rcut3 / kangd3::AU_TO_ANG : std::min(21.1670904 / kangd3::AU_TO_ANG, rn);
+            if (r > rn && r <= rn * (1.0 + 1.0e-12)) r = rn;
             g.rthr3 = r * r;
         }
         g.compute(n, positions, types, lattice, origin, pbc);

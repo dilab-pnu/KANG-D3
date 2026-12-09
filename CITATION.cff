@@ -1,8 +1,8 @@
 cff-version: 1.2.0
 message: "If you use KANG-D3, please cite it as below, together with the DFT-D3 papers."
 title: "KANG-D3: Kernel-Accelerated, N-linear GPU DFT-D3 for LAMMPS and Python"
-version: "0.1.0"
-date-released: "2026-12-05"
+version: "0.1.1"
+date-released: "2026-12-09"
 authors:
   - family-names: Lee
     given-names: Huiyeol
@@ -19,14 +19,14 @@ authors:
     email: j.kang@pusan.ac.kr
     orcid: "https://orcid.org/0000-0002-8725-4024"
 license: GPL-2.0-only
-doi: 10.5281/zenodo.24855089
+doi: 10.5281/zenodo.24855088
 identifiers:
-  - type: doi
-    value: 10.5281/zenodo.24855089
-    description: "Zenodo archive of v0.1.0"
   - type: doi
     value: 10.5281/zenodo.24855088
     description: "Zenodo concept DOI (all versions)"
+  - type: doi
+    value: 10.5281/zenodo.24855089
+    description: "Zenodo archive of v0.1.0"
 repository-code: "https://github.com/dilab-pnu/KANG-D3"
 keywords:
   - DFT-D3

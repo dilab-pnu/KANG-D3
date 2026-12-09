@@ -63,7 +63,7 @@ def main():
     out_dir = Path(args.out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     home = Path.home()
-    lmp = home / "lammps" / "builds" / "sym-0.1.2-v010-sm89" / "lammps-install" / "bin" / "lmp"
+    lmp = Path(os.environ.get("KANGD3_SYM_LMP", str(home / "lammps" / "builds" / "sym-0.1.2-v010-sm89" / "lammps-install" / "bin" / "lmp")))
     model = home / "lammps" / "models" / "mace-mpa-0-medium.json"
     bench_dir = Path(__file__).resolve().parent
 

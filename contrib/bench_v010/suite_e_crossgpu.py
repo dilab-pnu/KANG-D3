@@ -52,8 +52,8 @@ def measure_auto_and_oracle(lib_path: str, prec: str, struct: str, tier: str):
     while ntune == 0 or d3_a.tuning:
         d3_a.compute(z, pos, cell, True)
         ntune += 1
-        if ntune > 600:
-            raise RuntimeError(f"Autotuning did not converge within 600 calls ({prec} {struct} {tier})")
+        if ntune > 2000:
+            raise RuntimeError(f"Autotuning did not converge within 2000 calls ({prec} {struct} {tier})")
     tune_s = time.perf_counter() - t_t0
     auto_tpa = d3_a.threads_per_atom
 

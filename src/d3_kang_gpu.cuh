@@ -80,6 +80,58 @@ struct DevBuf {
     }
 };
 
+// host array using page-locked (pinned) memory when GPU transfers are active, plain heap otherwise
+template <typename T>
+struct HostBuf {
+    T *p = nullptr;
+    size_t sz = 0;
+    size_t cap = 0;
+    bool is_pinned = false;
+
+    HostBuf() = default;
+    HostBuf(const HostBuf &) = delete;
+    HostBuf &operator=(const HostBuf &) = delete;
+    ~HostBuf() { release(); }
+
+    T *data() { return p; }
+    const T *data() const { return p; }
+    size_t size() const { return sz; }
+    T *begin() { return p; }
+    T *end() { return p + sz; }
+    const T *begin() const { return p; }
+    const T *end() const { return p + sz; }
+    T &operator[](size_t i) { return p[i]; }
+    const T &operator[](size_t i) const { return p[i]; }
+    void clear() { sz = 0; }
+
+    void resize(size_t n, bool want_pinned, const ErrorFn &e) {
+        if (n == 0) { sz = 0; return; }
+        if (n <= cap && is_pinned == want_pinned) { sz = n; return; }
+        release();
+        const size_t want = n + n / 8 + 16;
+        if (want_pinned) {
+            cuda_check(cudaHostAlloc(reinterpret_cast<void **>(&p), want * sizeof(T), cudaHostAllocDefault),
+                       "cudaHostAlloc", e);
+            is_pinned = true;
+        } else {
+            p = new T[want];
+            is_pinned = false;
+        }
+        cap = want;
+        sz = n;
+    }
+    void release() {
+        if (p) {
+            if (is_pinned) cudaFreeHost(p);
+            else delete[] p;
+        }
+        p = nullptr;
+        sz = 0;
+        cap = 0;
+        is_pinned = false;
+    }
+};
+
 /* minimum resident blocks of 128 threads for the two-body kernels in single precision: a register cap of
    65536 / (128 x blocks) per thread (8 blocks: 64 registers with energy and virial, 10 blocks: 51 registers for
    forces only) raises the occupancy and was measured faster on the RTX 4090 than the compiler's choice (80 and 56
@@ -93,6 +145,7 @@ struct VdwMinBlocks {
 template <typename R>
 struct DevState {
     HostArrays<R> host;
+    HostBuf<Pos4<R>> pos_pin;     // pinned host staging for per-step position upload (GPU path)
     DevBuf<Pos4<R>> pos;
     DevBuf<R> offd_cn, offd_vdw, rcov, pairpar, cn, p, dp, G, dc6i, r0ab, r0c;
     DevBuf<AtmNb<R>> atm_list;    // pass 3b: neighbor lists of the resident blocks
@@ -103,6 +156,7 @@ struct DevState {
 
     void release() {
         dev_offsets_gen = -1;
+        pos_pin.release();
         pos.release(); offd_cn.release(); offd_vdw.release(); rcov.release(); pairpar.release();
         cn.release(); p.release(); dp.release(); G.release(); dc6i.release(); r0ab.release(); r0c.release(); atm_list.release();
     }
@@ -134,10 +188,10 @@ __global__ void __launch_bounds__(128, (kangd3::VdwMinBlocks<R, OPT>::value)) ka
     if (i < v.n) kangd3::atom_vdw<OPT>(v, i);
 }
 
-template <typename R>
+template <typename R, int NOEV = 0>
 __global__ void kangd3_kernel_cnforce(kangd3::View<R> v) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < v.n) kangd3::atom_cnforce(v, i);
+    if (i < v.n) kangd3::atom_cnforce<NOEV>(v, i);
 }
 
 /* ---- kernels: a group of tpa threads per atom (tpa = 1, 2, 4, ..., 512) ----
@@ -182,33 +236,35 @@ __global__ void __launch_bounds__(B) kangd3_kernel_cn_group(kangd3::View<R> v, i
 
 template <typename R, int B, int OPT>
 __global__ void __launch_bounds__(B) kangd3_kernel_vdw_group(kangd3::View<R> v, int tpa) {
-    __shared__ double sh[kangd3::VDW_NACC * B];
+    constexpr int NACC = (OPT & kangd3::VDW_OPT_NOEV) ? kangd3::VDW_NACC_NOEV : kangd3::VDW_NACC;
+    __shared__ double sh[NACC * B];
     const int lane = threadIdx.x & (tpa - 1);
     const int i = blockIdx.x * (B / tpa) + threadIdx.x / tpa;
-    double acc[kangd3::VDW_NACC];
-    for (int c = 0; c < kangd3::VDW_NACC; c++) acc[c] = 0.0;
+    double acc[NACC];
+    for (int c = 0; c < NACC; c++) acc[c] = 0.0;
     if (i < v.n) kangd3::vdw_partial<OPT>(v, i, lane, tpa, acc);
-    kangd3_group_reduce<B, kangd3::VDW_NACC>(sh, acc, tpa);
+    kangd3_group_reduce<B, NACC>(sh, acc, tpa);
     if (lane == 0 && i < v.n) {
-        double tot[kangd3::VDW_NACC];
-        for (int c = 0; c < kangd3::VDW_NACC; c++) tot[c] = sh[c * B + threadIdx.x];
-        kangd3::vdw_write(v, i, tot);
+        double tot[NACC];
+        for (int c = 0; c < NACC; c++) tot[c] = sh[c * B + threadIdx.x];
+        kangd3::vdw_write<OPT>(v, i, tot);
     }
 }
 
-template <typename R, int B>
+template <typename R, int B, int NOEV = 0>
 __global__ void __launch_bounds__(B) kangd3_kernel_cnforce_group(kangd3::View<R> v, int tpa) {
-    __shared__ double sh[kangd3::CNF_NACC * B];
+    constexpr int NACC = NOEV ? kangd3::CNF_NACC_NOEV : kangd3::CNF_NACC;
+    __shared__ double sh[NACC * B];
     const int lane = threadIdx.x & (tpa - 1);
     const int i = blockIdx.x * (B / tpa) + threadIdx.x / tpa;
-    double acc[kangd3::CNF_NACC];
-    for (int c = 0; c < kangd3::CNF_NACC; c++) acc[c] = 0.0;
-    if (i < v.n) kangd3::cnforce_partial(v, i, lane, tpa, acc);
-    kangd3_group_reduce<B, kangd3::CNF_NACC>(sh, acc, tpa);
+    double acc[NACC];
+    for (int c = 0; c < NACC; c++) acc[c] = 0.0;
+    if (i < v.n) kangd3::cnforce_partial<NOEV>(v, i, lane, tpa, acc);
+    kangd3_group_reduce<B, NACC>(sh, acc, tpa);
     if (lane == 0 && i < v.n) {
-        double tot[kangd3::CNF_NACC];
-        for (int c = 0; c < kangd3::CNF_NACC; c++) tot[c] = sh[c * B + threadIdx.x];
-        kangd3::cnforce_write(v, i, tot);
+        double tot[NACC];
+        for (int c = 0; c < NACC; c++) tot[c] = sh[c * B + threadIdx.x];
+        kangd3::cnforce_write<NOEV>(v, i, tot);
     }
 }
 
@@ -236,24 +292,26 @@ __global__ void __launch_bounds__(B) kangd3_kernel_cn_warp(kangd3::View<R> v, in
 
 template <typename R, int B, int OPT>
 __global__ void __launch_bounds__(B, (kangd3::VdwMinBlocks<R, OPT>::value)) kangd3_kernel_vdw_warp(kangd3::View<R> v, int tpa) {
+    constexpr int NACC = (OPT & kangd3::VDW_OPT_NOEV) ? kangd3::VDW_NACC_NOEV : kangd3::VDW_NACC;
     const int lane = threadIdx.x & (tpa - 1);
     const int i = blockIdx.x * (B / tpa) + threadIdx.x / tpa;
-    double acc[kangd3::VDW_NACC];
-    for (int c = 0; c < kangd3::VDW_NACC; c++) acc[c] = 0.0;
+    double acc[NACC];
+    for (int c = 0; c < NACC; c++) acc[c] = 0.0;
     if (i < v.n) kangd3::vdw_partial<OPT>(v, i, lane, tpa, acc);
-    kangd3_warp_reduce<kangd3::VDW_NACC>(acc, tpa);
-    if (lane == 0 && i < v.n) kangd3::vdw_write(v, i, acc);
+    kangd3_warp_reduce<NACC>(acc, tpa);
+    if (lane == 0 && i < v.n) kangd3::vdw_write<OPT>(v, i, acc);
 }
 
-template <typename R, int B>
+template <typename R, int B, int NOEV = 0>
 __global__ void __launch_bounds__(B) kangd3_kernel_cnforce_warp(kangd3::View<R> v, int tpa) {
+    constexpr int NACC = NOEV ? kangd3::CNF_NACC_NOEV : kangd3::CNF_NACC;
     const int lane = threadIdx.x & (tpa - 1);
     const int i = blockIdx.x * (B / tpa) + threadIdx.x / tpa;
-    double acc[kangd3::CNF_NACC];
-    for (int c = 0; c < kangd3::CNF_NACC; c++) acc[c] = 0.0;
-    if (i < v.n) kangd3::cnforce_partial(v, i, lane, tpa, acc);
-    kangd3_warp_reduce<kangd3::CNF_NACC>(acc, tpa);
-    if (lane == 0 && i < v.n) kangd3::cnforce_write(v, i, acc);
+    double acc[NACC];
+    for (int c = 0; c < NACC; c++) acc[c] = 0.0;
+    if (i < v.n) kangd3::cnforce_partial<NOEV>(v, i, lane, tpa, acc);
+    kangd3_warp_reduce<NACC>(acc, tpa);
+    if (lane == 0 && i < v.n) kangd3::cnforce_write<NOEV>(v, i, acc);
 }
 
 /* ---- pass 3b: three-body (ATM) term ----
@@ -271,10 +329,11 @@ __global__ void kangd3_kernel_atm_count(kangd3::View<R> v, unsigned long long *m
     if (i < v.n) atomicMax(maxcnt, kangd3::atm_gather<R, false>(v, i, 0, 1, nullptr, 0));
 }
 
-template <typename R>
+template <typename R, int NOEV = 0>
 __global__ void __launch_bounds__(KANGD3_ATM_B) kangd3_kernel_atm(kangd3::View<R> v, kangd3::AtmNb<R> *scratch, int cap) {
+    constexpr int NACC = NOEV ? kangd3::ATM_NACC_NOEV : kangd3::ATM_NACC;
     __shared__ kangd3::AtmNb<R> tile[KANGD3_ATM_T];
-    __shared__ double sh[kangd3::ATM_NACC * KANGD3_ATM_B];
+    __shared__ double sh[NACC * KANGD3_ATM_B];
     __shared__ unsigned long long pre[KANGD3_ATM_B];
     __shared__ int total;
     const int tid = threadIdx.x;
@@ -292,29 +351,31 @@ __global__ void __launch_bounds__(KANGD3_ATM_B) kangd3_kernel_atm(kangd3::View<R
         kangd3::atm_gather<R, true>(v, i, tid, KANGD3_ATM_B, list, pre[tid], cap64);
         __syncthreads();
         const int n = total;
-        const int ti = v.pos[i].t;
-        double acc[kangd3::ATM_NACC];
-        for (int c = 0; c < kangd3::ATM_NACC; c++) acc[c] = 0.0;
+        double acc[NACC];
+        for (int c = 0; c < NACC; c++) acc[c] = 0.0;
         for (int b0 = 0; b0 < n; b0 += KANGD3_ATM_T) {
             const int nt = min(KANGD3_ATM_T, n - b0);
             if (tid < nt) tile[tid] = list[b0 + tid];
             __syncthreads();
-            R part[kangd3::ATM_NACC];
-            for (int c = 0; c < kangd3::ATM_NACC; c++) part[c] = 0;
             for (int a = tid; a < b0 + nt; a += KANGD3_ATM_B) {
                 const kangd3::AtmNb<R> A = list[a];
+                const R sr_a = static_cast<R>(kangd3::ATM_SR9) * A.r0c_it;
+                const int mj = v.mxc[A.t];
                 R pa[kangd3::MAXC];
                 for (int k = 0; k < kangd3::MAXC; k++) pa[k] = v.p[A.j * kangd3::MAXC + k];
-                for (int bb = max(a + 1 - b0, 0); bb < nt; bb++) kangd3::atm_triple<R, R>(v, ti, A, tile[bb], pa, part);
+                R part[NACC];
+                for (int c = 0; c < NACC; c++) part[c] = 0;
+                for (int bb = max(a + 1 - b0, 0); bb < nt; bb++)
+                    kangd3::atm_triple<R, R, NOEV>(v, A, tile[bb], pa, sr_a, mj, part);
+                for (int c = 0; c < NACC; c++) acc[c] += part[c];
             }
-            for (int c = 0; c < kangd3::ATM_NACC; c++) acc[c] += part[c];
             __syncthreads();
         }
-        kangd3_group_reduce<KANGD3_ATM_B, kangd3::ATM_NACC>(sh, acc, KANGD3_ATM_B);
+        kangd3_group_reduce<KANGD3_ATM_B, NACC>(sh, acc, KANGD3_ATM_B);
         if (tid == 0) {
-            double tot[kangd3::ATM_NACC];
-            for (int c = 0; c < kangd3::ATM_NACC; c++) tot[c] = sh[c * KANGD3_ATM_B];
-            kangd3::atm_write(v, i, tot);
+            double tot[NACC];
+            for (int c = 0; c < NACC; c++) tot[c] = sh[c * KANGD3_ATM_B];
+            kangd3::atm_write<NOEV>(v, i, tot);
         }
         __syncthreads();
     }
@@ -356,8 +417,8 @@ class Engine {
     ErrorFn on_error = [](const std::string &m) { throw std::runtime_error("d3/kang: " + m); };
 
     // ---- results of the last compute, in cell-sorted order ----
-    std::vector<double> f_host;   // [3n] Hartree/Bohr
-    std::vector<double> ev_host;  // [7n] energy, virial xx yy zz xy xz yz (Hartree); empty if need_ev = false
+    HostBuf<double> f_host;       // [3n] Hartree/Bohr (pinned on GPU path)
+    HostBuf<double> ev_host;      // [7n] energy, virial xx yy zz xy xz yz (Hartree); empty if need_ev = false
     // false: the caller does not use energy and virial in this call (a LAMMPS step without
     // energy/virial output); they are not copied to the host, ev_host stays empty
     bool need_ev = true;
@@ -366,7 +427,31 @@ class Engine {
     long gpu_threads = 0;
     long gpu_threads_hw = 0;
     int tuned_tpa = 0;            // kernel auto: value chosen by the measurement (0 = not yet)
-    void reset_tuning() { tune_n = 0; }   // the next call measures the candidates again
+    void reset_tuning() {         // clear all auto-tuner state so the next call measures cleanly
+        tune_n = 0;
+        tune_noff = 0;
+        tuned_tpa = 0;
+        trial = 0;
+        climb_dir = 0;
+        cand.clear();
+        cand_ms.clear();
+        wcur = 0;
+        wtuning = false;
+        tune_force = false;
+        tune_adopt = false;
+        for (int j = 0; j < KANGD3_NW; j++) {
+            w_ms[j] = W_UNSET;
+            w_tpa[j] = 0;
+            for (int d = 0; d < 3; d++) w_nc[j][d] = 0;
+        }
+        warm_left = 0.0;
+        pt_left = 0;
+        pt_ms[0] = pt_ms[1] = 0.0f;
+        prune_choice = 1;
+        mon_calls = 0;
+        mon_ema = 0.0f;
+        mon_ref = 0.0f;
+    }
     void invalidate_device() {
         sf.types_uploaded = sd.types_uploaded = false;
         sf.dev_offsets_gen = sd.dev_offsets_gen = -1;
@@ -430,6 +515,7 @@ class Engine {
             cuda_check(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&nblk, kangd3_kernel_vdw_warp<float, KANGD3_BLOCK, 0>,
                                                                      KANGD3_BLOCK, 0), "cudaOccupancy", on_error);
         const int resident = (nblk > 0) ? std::min(per_sm, nblk * KANGD3_BLOCK) : per_sm;
+        gpu_sms = std::max(sms, 1);
         gpu_threads = static_cast<long>(sms) * resident;
         gpu_threads_hw = static_cast<long>(sms) * per_sm;
         gpu_dev = dev;
@@ -526,6 +612,7 @@ class Engine {
         const bool switch_dev = gpu_dev >= 0 && cudaGetDevice(&prev_dev) == cudaSuccess && prev_dev != gpu_dev;
         if (switch_dev) cudaSetDevice(gpu_dev);
         dev_offk_gen = -1;
+        f_host.release(); ev_host.release();
         cxyz.release(); cell_start.release(); offk_cn.release(); offk_vdw.release(); mxc.release(); atm_maxcnt.release();
         c6ref.release(); cnref.release(); f.release(); ev.release();
         sf.release(); sd.release();
@@ -533,11 +620,13 @@ class Engine {
         if (ev1) cudaEventDestroy(ev1);
         ev0 = ev1 = nullptr;
         gpu_dev = -1;
+        gpu_sms = 1;
         if (switch_dev) cudaSetDevice(prev_dev);
     }
 
   private:
     int gpu_dev = -1;
+    int gpu_sms = 1;
     // kernel auto measurement
     int tune_n = 0;
     long tune_noff = 0;
@@ -644,7 +733,7 @@ class Engine {
         mon_ema = (mon_calls == 0) ? ms : 0.95f * mon_ema + 0.05f * ms;
         if (++mon_calls == 50) mon_ref = mon_ema;
         if (mon_calls > 500 && std::fabs(mon_ema - mon_ref) > 0.15f * mon_ref) {
-            tune_n = 0;           // the next call starts a new measurement
+            reset_tuning();       // the next call starts a fresh measurement from wcur = 0
             nretune++;
         }
     }
@@ -733,11 +822,11 @@ class Engine {
     void compute_impl(int n, const double *x, const int *type0, const double *lat, const double *origin,
                       const int *periodic) {
         using clock = std::chrono::steady_clock;
-        // every element is written by the passes (or by the download), so no zero fill is needed
-        f_host.resize(3 * static_cast<size_t>(n));
-        ev_host.resize(need_ev ? 7 * static_cast<size_t>(n) : 0);
-        if (n == 0) return;
         const ErrorFn &e = on_error;
+        // every element is written by the passes (or by the download), so no zero fill is needed
+        f_host.resize(3 * static_cast<size_t>(n), use_gpu, e);
+        ev_host.resize(need_ev ? 7 * static_cast<size_t>(n) : 0, use_gpu, e);
+        if (n == 0) return;
         DevState<R> &st = state(static_cast<R *>(nullptr));
         const int nt = tp.nt;
         auto t0 = clock::now();
@@ -745,10 +834,27 @@ class Engine {
         /* ---- host: cell list ---- */
         grid.reuse_offsets = true;
         if (!width_tunable()) { wcur = 0; wtuning = false; tune_adopt = false; }
+        else if (tune_n > 0 && !tune_adopt && std::abs(n - tune_n) > tune_n / 10) reset_tuning();
         do {
             grid.build(n, x, type0, lat, origin, periodic, rthr, cnthr, current_width());
         } while (width_duplicate());
-        st.host.set_geometry(grid);
+        if (use_gpu) {
+            st.pos_pin.resize(static_cast<size_t>(grid.n), true, e);
+            for (int s = 0; s < grid.n; s++) {
+                const size_t k = 3 * static_cast<size_t>(s);
+                st.pos_pin[s] = Pos4<R>{static_cast<R>(grid.xrel[k]), static_cast<R>(grid.xrel[k + 1]),
+                                        static_cast<R>(grid.xrel[k + 2]), grid.type[s]};
+            }
+            if (st.host.offsets_gen != grid.offsets_gen) {
+                std::vector<R> d_cn(grid.offd_cn.begin(), grid.offd_cn.end());
+                std::vector<R> d_vdw(grid.offd_vdw.begin(), grid.offd_vdw.end());
+                st.host.offd_cn.swap(d_cn);
+                st.host.offd_vdw.swap(d_vdw);
+                st.host.offsets_gen = grid.offsets_gen;
+            }
+        } else {
+            st.host.set_geometry(grid);
+        }
         if (!st.host_types_ready) {
             st.host.set_types(tp, dmp);
             st.host_types_ready = true;
@@ -830,7 +936,8 @@ class Engine {
                 for (int i = 0; i < n; i++) {
                     if (failed.load(std::memory_order_relaxed)) continue;
                     try {
-                        atom_atm(v, i);
+                        if (need_ev) atom_atm<0>(v, i);
+                        else atom_atm<1>(v, i);
                     } catch (...) {
                         #pragma omp critical
                         {
@@ -843,7 +950,10 @@ class Engine {
                 t_atm_call = std::chrono::duration<double>(clock::now() - t5).count();
             }
             #pragma omp parallel for schedule(dynamic, 8)
-            for (int i = 0; i < n; i++) atom_cnforce(v, i);
+            for (int i = 0; i < n; i++) {
+                if (need_ev) atom_cnforce<0>(v, i);
+                else atom_cnforce<1>(v, i);
+            }
             auto t6 = clock::now();
             record(t0, t1, t2, t3, t4, t5, t6, t6, v, false);
             return;
@@ -860,7 +970,7 @@ class Engine {
             cnref.upload(tp.cnref, e);
             st.types_uploaded = true;
         }
-        st.pos.upload(st.host.pos, e);
+        st.pos.upload(st.pos_pin.data(), st.pos_pin.size(), e);
         if (st.dev_offsets_gen != grid.offsets_gen) {     // fixed box: sent once
             st.offd_cn.upload(st.host.offd_cn, e);
             st.offd_vdw.upload(st.host.offd_vdw, e);
@@ -891,7 +1001,8 @@ class Engine {
         auto t2 = clock::now();
 
         /* ---- GPU passes ---- */
-        if (autok) {
+        const bool record_gpu_ms = autok && (measuring || retune);
+        if (record_gpu_ms) {
             if (!ev0) {
                 cudaEvent_t tmp = nullptr;
                 cuda_check(cudaEventCreate(&tmp), "cudaEventCreate", e);
@@ -959,38 +1070,45 @@ class Engine {
             if (cap64 > max_cap) e("ATM single-block neighbor list exceeds 2 GiB cap");
             const int cap = std::max<int>(static_cast<int>(cap64), 1);
             atm_cap_last = cap;
-            int dev = 0, nsm = 0;
-            cuda_check(cudaGetDevice(&dev), "cudaGetDevice", e);
-            cuda_check(cudaDeviceGetAttribute(&nsm, cudaDevAttrMultiProcessorCount, dev), "cudaDeviceGetAttribute", e);
-            size_t nblk = std::min<size_t>(nn, 8 * static_cast<size_t>(std::max(nsm, 1)));
+            size_t nblk = std::min<size_t>(nn, 8 * static_cast<size_t>(gpu_sms));
             const size_t per = static_cast<size_t>(cap) * sizeof(AtmNb<R>);
             while (nblk > 1 && nblk * per > max_bytes) nblk /= 2;     // at most 2 GiB of lists
-            st.atm_list.reserve_exact(nblk * static_cast<size_t>(cap), e);
-            kangd3_kernel_atm<R><<<static_cast<int>(nblk), KANGD3_ATM_B>>>(v, st.atm_list.p, cap);
+            const size_t need = nblk * static_cast<size_t>(cap);
+            if (need > st.atm_list.cap) {
+                // allocate with 12.5 % headroom (capped at 2 GiB) so +1 neighbor growth in MD does not reallocate
+                const size_t max_el = max_bytes / sizeof(AtmNb<R>);
+                const size_t want = std::min(max_el, need + need / 8 + nblk * 16);
+                st.atm_list.reserve_exact(std::max(need, want), e);
+            }
+            if (need_ev) kangd3_kernel_atm<R, 0><<<static_cast<int>(nblk), KANGD3_ATM_B>>>(v, st.atm_list.p, cap);
+            else kangd3_kernel_atm<R, 1><<<static_cast<int>(nblk), KANGD3_ATM_B>>>(v, st.atm_list.p, cap);
             cuda_check(cudaGetLastError(), "launch of kangd3_kernel_atm", e);
             if (timing) {
                 cuda_check(cudaDeviceSynchronize(), "kangd3_kernel_atm", e);
                 t_atm_call = std::chrono::duration<double>(clock::now() - t5).count();
             }
         }
-        if (big) kangd3_kernel_cnforce_group<R, KANGD3_BLOCK_BIG><<<gblocks, KANGD3_BLOCK_BIG>>>(v, tpa_used);
-        else if (tpa_used > 32) kangd3_kernel_cnforce_group<R, KANGD3_BLOCK><<<gblocks, KANGD3_BLOCK>>>(v, tpa_used);
-        else if (tpa_used > 1) kangd3_kernel_cnforce_warp<R, KANGD3_BLOCK><<<gblocks, KANGD3_BLOCK>>>(v, tpa_used);
-        else kangd3_kernel_cnforce<R><<<blocks, threads>>>(v);
+#define KANGD3_LAUNCH_CNF(NOEV)                                                                                   \
+    if (big) kangd3_kernel_cnforce_group<R, KANGD3_BLOCK_BIG, NOEV><<<gblocks, KANGD3_BLOCK_BIG>>>(v, tpa_used);  \
+    else if (tpa_used > 32) kangd3_kernel_cnforce_group<R, KANGD3_BLOCK, NOEV><<<gblocks, KANGD3_BLOCK>>>(v, tpa_used); \
+    else if (tpa_used > 1) kangd3_kernel_cnforce_warp<R, KANGD3_BLOCK, NOEV><<<gblocks, KANGD3_BLOCK>>>(v, tpa_used);   \
+    else kangd3_kernel_cnforce<R, NOEV><<<blocks, threads>>>(v)
+        if (need_ev) { KANGD3_LAUNCH_CNF(0); } else { KANGD3_LAUNCH_CNF(1); }
+#undef KANGD3_LAUNCH_CNF
         cuda_check(cudaGetLastError(), "launch of kangd3_kernel_cnforce", e);
-        if (autok) cuda_check(cudaEventRecord(ev1), "cudaEventRecord", e);
-        cuda_check(cudaDeviceSynchronize(), "kangd3_kernel_cnforce", e);
+        if (record_gpu_ms) cuda_check(cudaEventRecord(ev1), "cudaEventRecord", e);
+        if (timing) cuda_check(cudaDeviceSynchronize(), "kangd3_kernel_cnforce", e);
         auto t6 = clock::now();
-        if (autok) {
-            float ms = 0.0f;
-            cuda_check(cudaEventElapsedTime(&ms, ev0, ev1), "cudaEventElapsedTime", e);
-            if (measuring) record_trial(ms); else monitor(ms);
-        }
 
         /* ---- download ---- */
         f.download(f_host.data(), 3 * nn, e);
         if (need_ev) ev.download(ev_host.data(), 7 * nn, e);
         auto t7 = clock::now();
+        if (record_gpu_ms) {
+            float ms = 0.0f;
+            cuda_check(cudaEventElapsedTime(&ms, ev0, ev1), "cudaEventElapsedTime", e);
+            if (measuring) record_trial(ms); else monitor(ms);
+        }
         if (dev_mem_used_mib < 0) {
             size_t fr = 0, tot = 0;
             if (cudaMemGetInfo(&fr, &tot) == cudaSuccess) dev_mem_used_mib = static_cast<long>((tot - fr) >> 20);
