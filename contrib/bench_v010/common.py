@@ -266,6 +266,7 @@ def git_info() -> dict[str, str]:
 
 def write_manifest(out_dir: Path, suite: str, binaries: dict[str, Path] | None = None, extra: dict[str, Any] | None = None):
     """Write standardized JSON provenance manifest for a benchmark run."""
+    out_dir.mkdir(parents=True, exist_ok=True)
     data: dict[str, Any] = {
         "suite": suite,
         "version": VERSION,
