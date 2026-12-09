@@ -1,0 +1,37 @@
+version	struct	tier	k	atoms	variant	status	steady_ms_med	steady_ms_min	steady_ms_max	n_reps	peak_mib	note
+0.1.1	al_alkane	T1	1	440	kang-fp32-atm	OK	13.4601	13.4521	13.4692	3	451	
+0.1.1	al_alkane	T2	2	1760	kang-fp32-atm	OK	34.8348	34.7079	34.9696	3	523	
+0.1.1	al_alkane	T3	4	7040	kang-fp32-atm	OK	141.2650	140.8730	142.0400	3	523	
+0.1.1	al_alkane	T4	6	15840	kang-fp32-atm	OK	300.3320	300.2030	300.7360	3	525	
+0.1.1	al_alkane	T5	12	63360	kang-fp32-atm	OK	1111.4600	1111.2000	1112.8100	3	539	
+0.1.1	al_alkane	T6	16	112640	kang-fp32-atm	OK	2109.2000	2108.5400	2109.2600	3	555	
+0.1.1	al_alkane	T1	1	440	kang-fp64-atm	OK	234.2030	232.9915	234.2040	3	495	
+0.1.1	al_alkane	T2	2	1760	kang-fp64-atm	OK	880.0000	878.4200	880.4050	3	623	
+0.1.1	al_alkane	T3	4	7040	kang-fp64-atm	OK	3373.7250	3373.7250	3373.7250	1	625	
+0.1.1	al_alkane	T4	6	15840	kang-fp64-atm	OK	7696.1700	7696.1700	7696.1700	1	631	
+0.1.1	al_alkane	T5	12	63360	kang-fp64-atm	TIMEOUT	-	-	-	0	651	20   300           -7272.3006      2456.9381     -4815.3625     -2081.4089 | TIMEOUT
+0.1.1	al_alkane	T6	16	112640	kang-fp64-atm	SKIP	-	-	-	0	0	prior failure
+0.1.1	water	T1	1	255	kang-fp32-atm	OK	20.4127	20.3925	20.4449	3	443	
+0.1.1	water	T2	2	2040	kang-fp32-atm	OK	79.0640	78.8685	79.1475	3	575	
+0.1.1	water	T3	3	6885	kang-fp32-atm	OK	265.1620	264.8065	265.8095	3	575	
+0.1.1	water	T4	4	16320	kang-fp32-atm	OK	629.4060	629.1500	629.8420	3	577	
+0.1.1	water	T5	6	55080	kang-fp32-atm	OK	2112.4900	2111.8600	2112.8800	3	589	
+0.1.1	water	T6	8	130560	kang-fp32-atm	OK	5260.0200	5260.0200	5260.0200	1	607	
+0.1.1	water	T1	1	255	kang-fp64-atm	OK	326.9160	325.1375	326.9175	3	477	
+0.1.1	water	T2	2	2040	kang-fp64-atm	OK	2443.4000	2443.4000	2443.4000	1	717	
+0.1.1	water	T3	3	6885	kang-fp64-atm	TIMEOUT	-	-	-	0	719	100   300           -218.83264      266.94805      48.115413     -1090.1522 | TIMEOUT
+0.1.1	water	T4	4	16320	kang-fp64-atm	SKIP	-	-	-	0	0	prior failure
+0.1.1	water	T5	6	55080	kang-fp64-atm	SKIP	-	-	-	0	0	prior failure
+0.1.1	water	T6	8	130560	kang-fp64-atm	SKIP	-	-	-	0	0	prior failure
+0.1.1	hea	T1	1	256	kang-fp32-atm	OK	20.8832	20.8370	20.9061	3	437	
+0.1.1	hea	T2	2	2048	kang-fp32-atm	OK	75.1280	74.8955	75.2165	3	551	
+0.1.1	hea	T3	3	6912	kang-fp32-atm	OK	255.1420	254.6145	255.2650	3	553	
+0.1.1	hea	T4	4	16384	kang-fp32-atm	OK	611.8960	611.7520	612.3110	3	555	
+0.1.1	hea	T5	6	55296	kang-fp32-atm	OK	2042.7700	2042.0300	2043.2800	3	567	
+0.1.1	hea	T6	8	131072	kang-fp32-atm	OK	5100.0200	5100.0200	5100.0200	1	593	
+0.1.1	hea	T1	1	256	kang-fp64-atm	OK	242.0500	242.0035	243.3400	3	467	
+0.1.1	hea	T2	2	2048	kang-fp64-atm	OK	1872.1950	1872.1950	1872.1950	1	673	
+0.1.1	hea	T3	3	6912	kang-fp64-atm	OK	6328.3000	6328.3000	6328.3000	1	675	
+0.1.1	hea	T4	4	16384	kang-fp64-atm	TIMEOUT	-	-	-	0	681	50   300           -5818.3497      635.30069     -5183.049      -40973.118 | TIMEOUT
+0.1.1	hea	T5	6	55296	kang-fp64-atm	SKIP	-	-	-	0	0	prior failure
+0.1.1	hea	T6	8	131072	kang-fp64-atm	SKIP	-	-	-	0	0	prior failure

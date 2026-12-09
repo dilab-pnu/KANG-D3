@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kangd3"
-version = "0.1.0"
+version = "0.1.1"
 description = "Kernel-Accelerated, N-linear GPU DFT-D3 (two-body and three-body ATM)"
 readme = "README.md"
 requires-python = ">=3.9"
