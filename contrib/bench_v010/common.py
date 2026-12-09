@@ -76,11 +76,26 @@ def tier_atoms(struct: str, k: int) -> int:
 
 def lammps_warmup_steps(tier: str) -> int:
     """Adaptive KANG-D3 LAMMPS warm-up so runtime autotuning always settles before measurement."""
-    if tier in ("T1", "T2"):
+    if tier == "T1":
+        return 260
+    if tier == "T2":
         return 160
     if tier in ("T3", "T4"):
         return 90
     return 60
+
+
+def atm_lammps_warmup_steps(tier: str, prec: str = "fp32") -> int:
+    """Adaptive ATM LAMMPS warm-up matched to ATM autotuning (<= 21 tune calls + warm-up)."""
+    if prec == "fp64":
+        return 30 if tier == "T1" else 25
+    if tier == "T1":
+        return 50
+    if tier == "T2":
+        return 40
+    if tier in ("T3", "T4"):
+        return 30
+    return 25
 
 
 def read_lammps_data(path: Path, type_z: dict[int, int]):

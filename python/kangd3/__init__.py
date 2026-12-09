@@ -60,6 +60,12 @@ def _configure_lib(lib):
     if hasattr(lib, "kangd3_tuning"):          # older libraries do not have it
         lib.kangd3_tuning.argtypes = [P]
         lib.kangd3_tuning.restype = ctypes.c_int
+    if hasattr(lib, "kangd3_cell_width"):
+        lib.kangd3_cell_width.argtypes = [P]
+        lib.kangd3_cell_width.restype = ctypes.c_double
+    if hasattr(lib, "kangd3_prune"):
+        lib.kangd3_prune.argtypes = [P]
+        lib.kangd3_prune.restype = ctypes.c_int
     lib.kangd3_timing.argtypes = [P, dp]
     lib.kangd3_timing.restype = ctypes.c_long
     if hasattr(lib, "kangd3_timing_atm"):
@@ -374,6 +380,16 @@ class D3:
     def tuning(self):
         """True while kernel auto is still timing candidates (results are valid, the calls are only slower)."""
         return bool(self._lib.kangd3_tuning(self._h)) if hasattr(self._lib, "kangd3_tuning") else False
+
+    @property
+    def cell_width(self):
+        """Active spatial cell width in Angstrom (fixed or selected by kernel auto)."""
+        return float(self._lib.kangd3_cell_width(self._h)) if hasattr(self._lib, "kangd3_cell_width") else 0.0
+
+    @property
+    def prune(self):
+        """Active cell-pruning state (0 off, 1 on)."""
+        return int(self._lib.kangd3_prune(self._h)) if hasattr(self._lib, "kangd3_prune") else 1
 
     def timing(self):
         """(ncalls, dict of accumulated seconds per stage), with timing=True (on GPU weights is fused into cn)."""
