@@ -328,7 +328,7 @@ def run_suite(device="gpu"):
                 report("install.sh aborts when cp fails", 0.0 if rc_ro != 0 else 1.0, 0.5)
 
     # P0 option parsing, version, and C API rcut3 sentinel checks
-    report("package version is 0.1.1", 0.0 if __version__ == "0.1.1" else 1.0, 0.5)
+    report("package version is 0.1.2", 0.0 if __version__ == "0.1.2" else 1.0, 0.5)
     n_t, p_t, c_t, pbc_t = struct_triclinic_small()
     e_2b = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", device=device).compute(n_t, p_t, c_t, pbc_t)["energy"]
     e_atm_off = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", atm="off", device=device).compute(n_t, p_t, c_t, pbc_t)["energy"]

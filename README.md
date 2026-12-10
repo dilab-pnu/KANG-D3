@@ -6,7 +6,7 @@
 
 - **K**ernel-**A**ccelerated: full real-space DFT-D3 evaluation in dedicated CUDA kernels with live dual-anchor autotuning
 - **N**-linear **G**PU: neighbor-list-free spatial cell traversal keeping two-body GPU memory below 697 MiB (`mixed`) / 879 MiB (`fp64`) past one million atoms
-- **Version**: `v0.1.1` (GNU GPL-2.0)
+- **Version**: `v0.1.2` (GNU GPL-2.0)
 
 ## Table of contents
 
@@ -224,25 +224,25 @@ All optimizations are enabled by default.
 
 ### Cross-GPU autotuner parity
 
-Evaluated against an 80-point exhaustive oracle (`wfac` in `{0.20, 0.25, 0.40, 0.50}`, `tpa` in `1..512`, `prune` off/on) across all three structures (`results/v0.1.1/suite_e_oracle_*.tsv`):
+Evaluated against both the 60-point in-space oracle (`wfac` in `{0.25, 0.40, 0.50}`, `tpa` in `1..512`, `prune` off/on) and an expanded 80-point oracle (adding out-of-space `wfac = 0.20`) across all three structures (`results/v0.1.2/suite_e_oracle_*.tsv`):
 
-| GPU (Architecture) | `mixed` (`T1–T7`, 21 cases) median / max | `fp64` (`T1–T5`, 15 cases) median / max | `VdwMinBlocks` multi-cell speedup (`auto`) |
+| GPU (Architecture) | `mixed` (`T1–T7`, 21 cases) med / max | `fp64` (`T1–T5`, 15 cases) in-space / 80-pt max | `VdwMinBlocks` multi-cell speedup (`auto` / controlled) |
 |---|---|---|---|
-| RTX 4090 (Ada `sm_89`) | `1.002×` / `1.046×` (21/21 exact `tpa`) | `1.018×` / `1.126×` | `0.97–1.41×` |
-| RTX A6000 (Ampere `sm_86`) | `1.005×` / `1.064×` (21/21 exact `tpa`) | `1.035×` / `1.121×` | `0.89–1.22×` |
-| RTX PRO 6000 BW (Blackwell `sm_120`) | `1.002×` / `1.065×` (19/21 exact `tpa`) | `1.020×` / `1.141×` | `1.16–1.75×` |
+| RTX 4090 (Ada `sm_89`) | `1.002×` / `1.018×` (21/21 exact `tpa`) | `1.096×` / `1.128×` (med `1.012×` / `1.017×`) | `0.98–1.42×` / `1.25–1.50×` |
+| RTX A6000 (Ampere `sm_86`) | `1.003×` / `1.068×` (20/21 exact `tpa`) | `1.040×` / `1.120×` (med `1.010×` / `1.033×`) | `0.86–1.18×` / `0.97–1.40×` |
+| RTX PRO 6000 BW (Blackwell `sm_120`) | `1.001×` / `1.031×` (20/21 exact `tpa`) | `1.028×` / `1.142×` (med `1.014×` / `1.017×`) | `1.13–1.61×` / `1.27–1.71×` |
 
 ## Accuracy
 
 - **Unit tests (`test/run_tests.py`, `python/tests/test_kangd3.py`)**: CPU `fp64` build matches [simple-dftd3](https://github.com/dftd3/simple-dftd3) to `4e-15` (energy), `4e-12` (forces), and `3e-12` (virial) with matched Bohr-to-Å constants.
-- **System-scale parity (`results/v0.1.1/suite_b_d3cmp.tsv`, `suite_c_python_atm.tsv`)** at `cutoff = 50.2021628` Å, `cn_cutoff = 21.1670904` Å:
+- **System-scale parity (`results/v0.1.2/suite_b_d3cmp.tsv`, `suite_c_python_atm.tsv`)** at `cutoff = 50.2021628` Å, `cn_cutoff = 21.1670904` Å:
   - **Two-body `mixed` vs. `fp64`** (`T1–T8`, up to 1,048,576 atoms): `<= 7.49e-8` eV/atom (energy), `<= 1.08e-7` eV/Å (max componentwise force).
   - **Two-body `fp64` vs. `simple-dftd3`** (`T1–T4`, 12 cases): `<= 1.63e-9` eV/atom, `<= 1.41e-8` eV/Å *(difference reflects `AU_TO_ANG = 0.52917726` vs. CODATA `0.52917721090449243`)*.
-  - **Three-body ATM `mixed` vs. `fp64`** (`T1–T4`): `<= 2.25e-8` eV/atom, `<= 1.09e-7` eV/Å (`fp64` vs. `simple-dftd3`: `<= 1.06e-8` eV/atom, `<= 1.26e-8` eV/Å).
+  - **Three-body ATM `mixed` vs. `fp64`** (`T1–T4`, all 12 cases): `<= 4.89e-8` eV/atom, `<= 1.11e-7` eV/Å (`fp64` vs. `simple-dftd3`: `<= 1.06e-8` eV/atom, `<= 1.26e-8` eV/Å).
 
 ## Performance
 
-All `v0.1.1` benchmarks ([contrib/bench_v010/](contrib/bench_v010/), raw tables in [results/v0.1.1/](results/v0.1.1/), with unchanged third-party baselines from [results/v0.1.0/](results/v0.1.0/)) evaluate PBE-D3(BJ) (`cutoff = 50.2021628` Å, `cn_cutoff = 21.1670904` Å) on an NVIDIA RTX 4090 (24 GB).
+All `v0.1.2` benchmarks ([contrib/bench_v010/](contrib/bench_v010/), raw tables in [results/v0.1.2/](results/v0.1.2/), with unaffected `T2–T8`/Suite D rows from [results/v0.1.1/](results/v0.1.1/) and unchanged third-party baselines from [results/v0.1.0/](results/v0.1.0/)) evaluate PBE-D3(BJ) (`cutoff = 50.2021628` Å, `cn_cutoff = 21.1670904` Å) on an NVIDIA RTX 4090 (24 GB).
 
 ### Two-body throughput & GPU memory (`T1–T8`, up to 1.05M atoms)
 
@@ -266,7 +266,7 @@ All `v0.1.1` benchmarks ([contrib/bench_v010/](contrib/bench_v010/), raw tables 
 
 ![MACE-MPA-0 coupling overhead](docs/fig6_mace.png)
 
-- **Three-body ATM (`r_cut,3 = 21.17` Å, `T1–T6`)**: completes `T6` (112,640–131,072 atoms) in `2.11–5.26 s/step` (LAMMPS) and `2.90–7.05 s/call` (Python) within `437–607 MiB` VRAM (`107–251×` faster than `LASP-D3 ATM fp32`, `60–77×` faster in `fp64` than 6-thread `simple-dftd3`).
+- **Three-body ATM (`r_cut,3 = 21.17` Å, `T1–T6`)**: completes `T6` (112,640–131,072 atoms) in `2.10–5.26 s/step` (LAMMPS) and `2.89–7.05 s/call` (Python) within `437–607 MiB` VRAM (`107–253×` faster than `LASP-D3 ATM fp32`, `60–77×` faster in `fp64` than 6-thread `simple-dftd3`); single-anchor ATM autotuning allows all three systems to complete through `T4` (`15,840–16,384` atoms) in `fp64`.
 - **Coupled MACE-MPA-0 MD (`Symmetrix v0.1.2`, `fp32`, 300 K NVE, `T1–T6`)**: adding two-body `mixed` `d3/kang` adds `+11.9% to +13.9%` step time at `T6` (`+11.9% to +33.5%` across `T1–T6`) and `0–70 MiB` VRAM on top of the `8.7–11.1 GiB` MLIP footprint; adding `2B + ATM` takes `2.25–5.29 s/step` at `T6` (`7.0–14.2×` total multiplier vs. MACE alone).
 
 ## Python and C library
@@ -302,15 +302,15 @@ cd test && python3 run_tests.py
 src/                  LAMMPS pair style (pair_d3_kang.*), CUDA engine (d3_kang_gpu.cuh), core (d3_kang_core.h), parameter tables
 lib/                  standalone C API shared library (libkangd3.so) and CMakeLists.txt
 python/               Python package kangd3 (ctypes, ASE calculator) and tests
-pyproject.toml        PEP 517 metadata for pip install (v0.1.1)
+pyproject.toml        PEP 517 metadata for pip install (v0.1.2)
 setup.py              CMake-driven setuptools extension builder
 install.sh            patch a LAMMPS source tree with pair_style d3/kang
-docs/                 architecture and v0.1.1 benchmark figures
+docs/                 architecture and v0.1.2 benchmark figures
 examples/             LAMMPS inputs and canonical benchmark unit cells (al_alkane.data, water.data, hea.data)
 test/                 CPU and GPU unit tests against simple-dftd3
 tools/                parameter generators and validation helpers
-results/v0.1.1/       raw v0.1.1 benchmark TSV tables (Suites A-E; v0.1.0 preserved under results/v0.1.0/)
-contrib/bench_v010/   unified benchmark reproduction scripts (v0.1.0 / v0.1.1)
+results/v0.1.2/       raw v0.1.2 benchmark TSV tables (Suites A-E; v0.1.0 and v0.1.1 preserved under results/)
+contrib/bench_v010/   unified benchmark reproduction scripts (v0.1.0–v0.1.2)
 contrib/slurm/        example SLURM build and validation scripts
 ```
 
@@ -323,7 +323,7 @@ contrib/slurm/        example SLURM build and validation scripts
 
 ## Citation
 
-See [CITATION.cff](CITATION.cff). Zenodo concept DOI (all versions, resolving to latest release `v0.1.1`): https://doi.org/10.5281/zenodo.24855088 (previous `v0.1.0`: https://doi.org/10.5281/zenodo.24855089). Please also cite the DFT-D3 papers:
+See [CITATION.cff](CITATION.cff). Zenodo concept DOI (all versions, resolving to latest release `v0.1.2`): https://doi.org/10.5281/zenodo.24855088 (initial `v0.1.0`: https://doi.org/10.5281/zenodo.24855089). Please also cite the DFT-D3 papers:
 S. Grimme, J. Antony, S. Ehrlich, H. Krieg, *J. Chem. Phys.* **132**, 154104 (2010);
 S. Grimme, S. Ehrlich, L. Goerigk, *J. Comput. Chem.* **32**, 1456 (2011).
 

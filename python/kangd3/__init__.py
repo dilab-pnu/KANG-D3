@@ -21,7 +21,7 @@ from pathlib import Path
 
 import numpy as np
 
-__version__ = "0.1.1"
+__version__ = "0.1.2"
 __all__ = ["D3", "KangD3Calculator", "load_library", "__version__"]
 
 _KERNELS = {"thread": 0, "block": 1, "auto": 2}
