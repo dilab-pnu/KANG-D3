@@ -1,8 +1,8 @@
 cff-version: 1.2.0
 message: "If you use KANG-D3, please cite it as below, together with the DFT-D3 papers."
 title: "KANG-D3: Kernel-Accelerated, N-linear GPU DFT-D3 for LAMMPS and Python"
-version: "0.1.1"
-date-released: "2026-12-09"
+version: "0.1.2"
+date-released: "2026-12-10"
 authors:
   - family-names: Lee
     given-names: Huiyeol

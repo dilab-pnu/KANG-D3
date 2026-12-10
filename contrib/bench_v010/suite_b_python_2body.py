@@ -141,9 +141,10 @@ def make_runner(impl: str):
                 st["z"] = torch.tensor(z, dtype=torch.int32, device=dev)
                 st["cell"] = torch.tensor(cell / AU, dtype=torch.float32, device=dev).reshape(1, 3, 3)
             p = torch.tensor(pos / AU, dtype=torch.float32, device=dev)
-            nl, ptr, shifts = neighbor_list(p, cutoff=CUTOFF / AU, cell=st["cell"], pbc=pbc, return_neighbor_list=True)
+            nm, _num, shifts = neighbor_list(p, cutoff=CUTOFF / AU, cell=st["cell"], pbc=pbc, return_neighbor_list=False)
             out = dftd3(p, st["z"], a1=PBE_BJ["a1"], a2=PBE_BJ["a2"], s8=PBE_BJ["s8"], s6=PBE_BJ["s6"],
-                        d3_params=par, cell=st["cell"], neighbor_list=nl, neighbor_ptr=ptr, unit_shifts=shifts)
+                        d3_params=par, cell=st["cell"], neighbor_matrix=nm, neighbor_matrix_shifts=shifts,
+                        compute_virial=True)
             torch.cuda.synchronize()
             return float(out[0].sum()) * HA, out[1].double().cpu().numpy() * HA / AU
 
@@ -152,11 +153,18 @@ def make_runner(impl: str):
     if impl == "simple_dftd3":
         from dftd3.interface import DispersionModel, RationalDampingParam
         par = RationalDampingParam(s9=0.0, **PBE_BJ)
+        st = {}
 
         def run(z, pos, cell):
-            m = DispersionModel(z, pos / AU, lattice=cell / AU, periodic=np.array([True, True, True]))
-            m.set_realspace_cutoff(CUTOFF / AU, 0.0, CN_CUTOFF / AU)
-            r = m.get_dispersion(par, grad=True)
+            key = (len(z), z.tobytes())
+            if st.get("key") != key:
+                m = DispersionModel(z, pos / AU, lattice=cell / AU, periodic=np.array([True, True, True]))
+                m.set_realspace_cutoff(CUTOFF / AU, 0.0, CN_CUTOFF / AU)
+                st["m"] = m
+                st["key"] = key
+            else:
+                st["m"].update(positions=pos / AU, lattice=cell / AU)
+            r = st["m"].get_dispersion(par, grad=True)
             return float(r["energy"] * HA), -np.asarray(r["gradient"], dtype=np.float64) * HA / AU
 
         return run, None
@@ -215,10 +223,17 @@ def worker_mode(impl: str, struct: str, k: int, force_file: Path | None):
     print(json.dumps({"ok": True, "ms": ms, "n_calls": n_calls, "first_ms": first_ms, "ntune": ntune, "tune_s": tune_s, "energy": e_fin}))
 
 
-def run_driver(group: str, out_dir: Path, timeout_s: int, ref_dir: Path, only_kang: bool = False):
+def run_driver(group: str, out_dir: Path, timeout_s: int, ref_dir: Path, only_kang: bool = False,
+               impl_filter: list[str] | None = None):
     impls = GROUPS[group]
     if only_kang:
         impls = [x for x in impls if x.startswith("kangd3")]
+    if impl_filter:
+        unknown = [x for x in impl_filter if x not in GROUPS[group]]
+        if unknown:
+            raise ValueError(f"Unknown --impls for group {group!r}: {unknown} (valid: {GROUPS[group]})")
+        allow = set(impl_filter)
+        impls = [x for x in impls if x in allow]
     write_manifest(
         out_dir, f"suite_b_{group}",
         binaries={k: Path(os.environ[k]) for k in ("KANGD3_LIB", "LASPD3_LIB", "LASPD3_LIB_FP64") if k in os.environ},
@@ -333,13 +348,15 @@ def main():
     ap.add_argument("--ref-dir", default="")
     ap.add_argument("--timeout", type=int, default=900)
     ap.add_argument("--only-kang", action="store_true", help="run only kangd3 and kangd3_fp64 implementations")
+    ap.add_argument("--impls", default="", help="comma-separated subset of implementations to run")
     args = ap.parse_args()
     if args.worker:
         worker_mode(args.impl, args.struct, args.k, Path(args.force_out) if args.force_out else None)
     else:
         out_d = Path(args.out_dir).resolve()
         ref_d = Path(args.ref_dir).resolve() if args.ref_dir else (out_d.parent / "ref_fp64")
-        run_driver(args.group, out_d, args.timeout, ref_d, only_kang=args.only_kang)
+        filt = [s.strip() for s in args.impls.split(",") if s.strip()] if args.impls else None
+        run_driver(args.group, out_d, args.timeout, ref_d, only_kang=args.only_kang, impl_filter=filt)
 
 
 if __name__ == "__main__":

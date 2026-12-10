@@ -106,7 +106,12 @@ def main():
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--timeout", type=int, default=900)
     ap.add_argument("--only-kang", action="store_true", help="run only kang-fp32 and kang-fp64 variants")
+    ap.add_argument("--tiers", default="", help="comma-separated subset of tiers (e.g. T1,T2)")
     args = ap.parse_args()
+    tier_list = [t.strip() for t in args.tiers.split(",") if t.strip()] if args.tiers else list(TIERS)
+    bad_tiers = [t for t in tier_list if t not in TIERS]
+    if bad_tiers:
+        raise ValueError(f"Unknown --tiers: {bad_tiers} (valid: {TIERS})")
 
     out_dir = Path(args.out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -137,7 +142,7 @@ def main():
         if not v["lmp"].is_file():
             raise FileNotFoundError(f"Missing LAMMPS binary for {v['name']}: {v['lmp']}")
         skip_rest = False
-        for tier in TIERS:
+        for tier in tier_list:
             k = tier_to_k(args.struct, tier)
             atoms = tier_atoms(args.struct, k)
             if skip_rest:

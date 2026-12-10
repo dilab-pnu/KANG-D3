@@ -60,6 +60,10 @@ KANGD3_API int kangd3_compute(kangd3_calc *c, int n, const double *positions, co
 KANGD3_API int kangd3_threads_per_atom(const kangd3_calc *c);
 /* 1 while kernel auto is still timing candidates (the results of these calls are valid, only slower) */
 KANGD3_API int kangd3_tuning(const kangd3_calc *c);
+/* active cell width in Angstrom (either fixed or currently selected by kernel auto) */
+KANGD3_API double kangd3_cell_width(const kangd3_calc *c);
+/* active cell-pruning flag (0 off, 1 on) */
+KANGD3_API int kangd3_prune(const kangd3_calc *c);
 /* on = 0: kangd3_compute returns forces only (energy, virial and atom energies are NaN); faster pair loop */
 KANGD3_API int kangd3_set_energy(kangd3_calc *c, int on);
 /* accumulated timing (s): host cell list, upload, CN (includes fused weights on GPU), weights (CPU), two-body, CN force, download */

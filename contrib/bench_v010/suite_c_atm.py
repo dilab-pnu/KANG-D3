@@ -24,8 +24,8 @@ from common import (
     STRUCTS,
     TIERS,
     VERSION,
+    atm_lammps_warmup_steps,
     classify_failure,
-    lammps_warmup_steps,
     load_lammps_replicated,
     parse_lammps_loop_ms,
     sample_gpu_mem,
@@ -169,7 +169,7 @@ def run_lammps_atm(out_dir: Path, timeout_s: int):
                     rows.append([VERSION, struct, tier, k, atoms, var, "SKIP", "-", "-", "-", 0, 0, "prior failure"])
                     flush()
                     continue
-                warm = lammps_warmup_steps(tier)
+                warm = atm_lammps_warmup_steps(tier, prec)
                 nsteps = 20 if tier in ("T1", "T2", "T3") else (10 if tier in ("T4", "T5") else 5)
                 nx = ny = k
                 nz = k if spec["is_3d"] else 1

@@ -445,6 +445,7 @@ class Engine {
             for (int d = 0; d < 3; d++) w_nc[j][d] = 0;
         }
         warm_left = 0.0;
+        warm_calls_left = 0;
         pt_left = 0;
         pt_ms[0] = pt_ms[1] = 0.0f;
         prune_choice = 1;
@@ -458,6 +459,8 @@ class Engine {
         dev_offk_gen = -1;
     }
     bool tuning() const { return tuning_now(); }
+    double tuned_cell_width_ang() const { return current_width() * AU_TO_ANG; }
+    int tuned_prune() const { return prune_now(); }
     std::string tune_log;         // kernel auto: candidates and their times
 
     // ---- timing (seconds): host build, upload, 4 passes, download ----
@@ -551,6 +554,7 @@ class Engine {
         if (!same || tune_force) {
             if (!tune_force) {                         // new system
                 warm_left = WARM_MS;                   // let the GPU warm up before timing
+                warm_calls_left = WARM_MAX_CALLS;
                 pt_left = 0;
                 prune_choice = 1;
                 mon_calls = 0;
@@ -569,14 +573,19 @@ class Engine {
             cand_ms.clear();
             climb_dir = 0;
             const int b_low = tpa_for_threads(n, gpu_threads);
-            const int b_high = tpa_for_threads(n, gpu_threads_hw);
-            const bool dual = (b_high > b_low * 2);
-            for (int t = 1; t <= KANGD3_MAX_TPA; t *= 2) {
-                const bool in_low = dual
-                    ? (t == b_low / 4 || t == b_low / 2 || t == b_low)
-                    : (t == b_low / 2 || t == b_low || t == b_low * 2);
-                const bool in_high = dual && (t == b_high || t == b_high * 2);
-                if (in_low || in_high) cand.push_back(t);
+            if (atm) {
+                // ATM uses fixed KANGD3_ATM_B blocks and dominates runtime; avoid sweeping 2-body tpa
+                cand.push_back(b_low);
+            } else {
+                const int b_high = tpa_for_threads(n, gpu_threads_hw);
+                const bool dual = (b_high > b_low * 2);
+                for (int t = 1; t <= KANGD3_MAX_TPA; t *= 2) {
+                    const bool in_low = dual
+                        ? (t == b_low / 4 || t == b_low / 2 || t == b_low)
+                        : (t == b_low / 2 || t == b_low || t == b_low * 2);
+                    const bool in_high = dual && (t == b_high || t == b_high * 2);
+                    if (in_low || in_high) cand.push_back(t);
+                }
             }
             cand_ms.assign(cand.size(), 0.0f);
             trial = 0;
@@ -708,8 +717,10 @@ class Engine {
     /* the first WARM_MS of GPU time after a change of the system are not used for the decision:
        a short first candidate would otherwise be timed while the GPU is still at idle clocks */
     static constexpr double WARM_MS = 40.0;
+    static constexpr int WARM_MAX_CALLS = 40;
     static constexpr int TUNE_REP = 4;
     double warm_left = 0.0;
+    int warm_calls_left = 0;
 
     // prune off / on trial (prune = 2) after threads per atom and cell width are chosen
     int pt_left = 0;              // calls left: first TUNE_REP with prune off, then TUNE_REP with it on
@@ -750,7 +761,11 @@ class Engine {
             return;
         }
         if (tuned_tpa > 0 || cand.empty()) return;
-        if (warm_left > 0.0) { warm_left -= ms; return; }
+        if (warm_left > 0.0) {
+            warm_left -= ms;
+            if (--warm_calls_left <= 0) warm_left = 0.0;
+            return;
+        }
         // each candidate runs TUNE_REP calls in a row, as in production; the first one after the
         // switch is not counted, the others are averaged
         if (trial % TUNE_REP > 0) cand_ms[trial / TUNE_REP] += ms / (TUNE_REP - 1);
@@ -763,26 +778,28 @@ class Engine {
                 return false;
             };
             int next_tpa = 0;
-            if (climb_dir == 0) {
-                float second_ms = 1.0e30f;
-                for (size_t i = 0; i < cand.size(); i++)
-                    if (i != best && cand_ms[i] < second_ms) second_ms = cand_ms[i];
-                if (cand_ms[best] < 0.98f * second_ms) {
-                    if (cand[best] * 2 <= KANGD3_MAX_TPA && !has_cand(cand[best] * 2)) {
-                        climb_dir = 1;
-                        next_tpa = cand[best] * 2;
-                    } else if (cand[best] / 2 >= 1 && !has_cand(cand[best] / 2)) {
-                        climb_dir = -1;
-                        next_tpa = cand[best] / 2;
+            if (cand.size() > 1) {
+                if (climb_dir == 0) {
+                    float second_ms = 1.0e30f;
+                    for (size_t i = 0; i < cand.size(); i++)
+                        if (i != best && cand_ms[i] < second_ms) second_ms = cand_ms[i];
+                    if (cand_ms[best] < 0.98f * second_ms) {
+                        if (cand[best] * 2 <= KANGD3_MAX_TPA && !has_cand(cand[best] * 2)) {
+                            climb_dir = 1;
+                            next_tpa = cand[best] * 2;
+                        } else if (cand[best] / 2 >= 1 && !has_cand(cand[best] / 2)) {
+                            climb_dir = -1;
+                            next_tpa = cand[best] / 2;
+                        }
                     }
-                }
-            } else {
-                float prev_best = cand_ms[0];
-                for (size_t i = 1; i + 1 < cand.size(); i++)
-                    if (cand_ms[i] < prev_best) prev_best = cand_ms[i];
-                if (cand_ms.back() < 0.98f * prev_best) {
-                    const int step = (climb_dir > 0) ? (cand.back() * 2) : (cand.back() / 2);
-                    if (step >= 1 && step <= KANGD3_MAX_TPA && !has_cand(step)) next_tpa = step;
+                } else {
+                    float prev_best = cand_ms[0];
+                    for (size_t i = 1; i + 1 < cand.size(); i++)
+                        if (cand_ms[i] < prev_best) prev_best = cand_ms[i];
+                    if (cand_ms.back() < 0.98f * prev_best) {
+                        const int step = (climb_dir > 0) ? (cand.back() * 2) : (cand.back() / 2);
+                        if (step >= 1 && step <= KANGD3_MAX_TPA && !has_cand(step)) next_tpa = step;
+                    }
                 }
             }
             if (next_tpa > 0) {

@@ -205,6 +205,10 @@ int kangd3_threads_per_atom(const kangd3_calc *c) { return c ? c->eng.tpa_used :
 
 int kangd3_tuning(const kangd3_calc *c) { return (c && c->eng.tuning()) ? 1 : 0; }
 
+double kangd3_cell_width(const kangd3_calc *c) { return c ? c->eng.tuned_cell_width_ang() : 0.0; }
+
+int kangd3_prune(const kangd3_calc *c) { return c ? c->eng.tuned_prune() : 0; }
+
 double kangd3_timing_atm(const kangd3_calc *c) { return c ? c->eng.t_atm : 0.0; }
 
 long kangd3_timing(const kangd3_calc *c, double *t7) {

@@ -1,0 +1,44 @@
+version	struct	tier	k	atoms	variant	status	steady_ms_med	steady_ms_min	steady_ms_max	n_reps	warmup_steps	nsteps	peak_mib	elapsed_s	note
+0.1.2	hea	T1	1	256	kang-fp32	OK	0.1606	0.1604	0.1692	3	260	100	397	0.74	
+0.1.1	hea	T2	2	2048	kang-fp32	OK	1.4726	1.4698	1.4733	3	160	100	397	1.09	
+0.1.1	hea	T3	3	6912	kang-fp32	OK	5.5086	5.4933	5.5351	3	90	100	399	1.94	
+0.1.1	hea	T4	4	16384	kang-fp32	OK	12.3357	12.3005	12.5177	3	90	50	401	2.65	
+0.1.1	hea	T5	6	55296	kang-fp32	OK	30.3616	30.2608	30.4834	3	60	50	413	4.62	
+0.1.1	hea	T6	8	131072	kang-fp32	OK	60.5640	60.2732	60.7674	3	60	50	439	7.70	
+0.1.1	hea	T7	12	442368	kang-fp32	OK	185.6685	185.2780	185.7265	3	60	20	523	16.46	
+0.1.1	hea	T8	16	1048576	kang-fp32	OK	432.4640	432.4285	433.6415	3	60	20	697	37.51	
+0.1.2	hea	T1	1	256	kang-fp64	OK	1.7323	1.7322	1.7323	3	260	100	397	1.34	
+0.1.1	hea	T2	2	2048	kang-fp64	OK	17.4645	17.4633	17.4656	3	160	100	397	5.71	
+0.1.1	hea	T3	3	6912	kang-fp64	OK	42.8853	42.8831	42.8898	3	90	100	399	10.03	
+0.1.1	hea	T4	4	16384	kang-fp64	OK	108.4146	108.4036	109.0124	3	90	50	405	18.03	
+0.1.1	hea	T5	6	55296	kang-fp64	OK	363.0700	363.0520	363.0700	3	60	50	425	44.41	
+0.1.1	hea	T6	8	131072	kang-fp64	OK	779.9040	765.4160	780.1600	3	60	50	461	90.76	
+0.1.1	hea	T7	12	442368	kang-fp64	OK	2645.7800	2645.4400	2646.0650	3	60	20	603	220.96	
+0.1.1	hea	T8	16	1048576	kang-fp64	OK	6170.3500	6170.3500	6170.3500	1	60	20	879	521.90	
+0.1.0	hea	T1	1	256	sevennet	OK	4.5858	4.1259	4.6700	3	20	100	523	1.20	
+0.1.0	hea	T2	2	2048	sevennet	OK	6.8649	6.8214	6.9042	3	20	100	523	1.55	
+0.1.0	hea	T3	3	6912	sevennet	OK	52.5994	52.5827	52.7345	3	20	100	779	7.21	
+0.1.0	hea	T4	4	16384	sevennet	OK	369.7160	369.6600	369.7240	3	20	50	2059	27.53	
+0.1.0	hea	T5	6	55296	sevennet	RUNTIME_ERR	-	-	-	0	20	50	523	1.00	Time step     : 0.001 | WARNING: No pairwise cutoff or binsize set. Atom sorting therefore disabled. (src/src/atom.cpp:2486) | WARNING: Communication cutoff is 0.0. No ghost atoms 
+0.1.0	hea	T6	8	131072	sevennet	SKIP	-	-	-	0	0	0	0	0.00	prior failure
+0.1.0	hea	T7	12	442368	sevennet	SKIP	-	-	-	0	0	0	0	0.00	prior failure
+0.1.0	hea	T8	16	1048576	sevennet	SKIP	-	-	-	0	0	0	0	0.00	prior failure
+0.1.0	hea	T1	1	256	marc-fp32	OK	168.1530	168.0820	168.5780	3	20	100	527	22.67	
+0.1.0	hea	T2	2	2048	marc-fp32	OK	188.4240	187.9400	189.2490	3	20	100	771	25.63	
+0.1.0	hea	T3	3	6912	marc-fp32	OK	218.3010	217.7330	218.5030	3	20	100	1457	29.98	
+0.1.0	hea	T4	4	16384	marc-fp32	OK	262.0620	262.0440	263.4160	3	20	50	3085	23.03	
+0.1.0	hea	T5	6	55296	marc-fp32	OK	617.1440	615.7720	626.6260	3	20	50	11311	51.71	
+0.1.0	hea	T6	8	131072	marc-fp32	RUNTIME_ERR	-	-	-	0	20	50	647	7.57	"Current step  : 0 | Time step     : 0.001 | Exception: Kokkos ERROR: Cuda memory space failed to allocate 24.51 GiB (label=""neighlist:neighbors""). | Abort(1) on node 0 (rank 0 in c"
+0.1.0	hea	T7	12	442368	marc-fp32	SKIP	-	-	-	0	0	0	0	0.00	prior failure
+0.1.0	hea	T8	16	1048576	marc-fp32	SKIP	-	-	-	0	0	0	0	0.00	prior failure
+0.1.0	hea	T1	1	256	marc-fp64	OK	613.4840	613.0630	613.8250	3	20	100	543	77.55	
+0.1.0	hea	T2	2	2048	marc-fp64	OK	768.8240	767.5800	768.9770	3	20	100	855	97.13	
+0.1.0	hea	T3	3	6912	marc-fp64	OK	919.7860	919.0330	920.2750	3	20	100	1821	116.36	
+0.1.0	hea	T4	4	16384	marc-fp64	OK	974.3860	964.3320	980.5900	3	20	50	3947	74.71	
+0.1.0	hea	T5	6	55296	marc-fp64	OK	3329.3800	3322.8800	3348.1000	3	20	50	12095	242.27	
+0.1.0	hea	T6	8	131072	marc-fp64	RUNTIME_ERR	-	-	-	0	20	50	685	5.63	"Current step  : 0 | Time step     : 0.001 | Exception: Kokkos ERROR: Cuda memory space failed to allocate 26.39 GiB (label=""neighlist:neighbors""). | Abort(1) on node 0 (rank 0 in c"
+0.1.0	hea	T7	12	442368	marc-fp64	SKIP	-	-	-	0	0	0	0	0.00	prior failure
+0.1.0	hea	T8	16	1048576	marc-fp64	SKIP	-	-	-	0	0	0	0	0.00	prior failure
+0.1.0	hea	T1	1	256	cpu-6mpi	OK	233.8090	233.3300	233.8620	3	20	100	0	29.27	
+0.1.0	hea	T2	2	2048	cpu-6mpi	OK	1885.4400	1885.2600	1889.5700	3	20	100	0	231.04	
+0.1.0	hea	T3	3	6912	cpu-6mpi	OK	7083.7700	7083.7700	7083.7700	1	20	100	0	866.44	

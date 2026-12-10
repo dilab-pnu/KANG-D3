@@ -25,6 +25,7 @@ sys.path.insert(0, str(REPO / "python"))
 from kangd3 import D3  # noqa: E402
 
 WFACS = (0.20, 0.25, 0.40, 0.50)
+IN_SPACE_WFACS = (0.25, 0.40, 0.50)
 TPAS = (1, 2, 4, 8, 16, 32, 64, 128, 256, 512)
 WBASE_A = max(CN_CUTOFF, (21.1670904 / 50.2021628) * CUTOFF)
 
@@ -46,7 +47,7 @@ def measure_auto_and_oracle(lib_path: str, prec: str, struct: str, tier: str):
     atoms = len(z)
 
     d3_a = D3("bj", "pbe", cutoff=CUTOFF, cn_cutoff=CN_CUTOFF, precision=prec, kernel="auto",
-              timing=True, library=lib_path, device="gpu")
+              timing=False, library=lib_path, device="gpu")
     t_t0 = time.perf_counter()
     ntune = 0
     while ntune == 0 or d3_a.tuning:
@@ -61,9 +62,12 @@ def measure_auto_and_oracle(lib_path: str, prec: str, struct: str, tier: str):
     reps = 9 if t_probe < 2.0 else 5
     auto_ms = time_calls(d3_a, z, pos, cell, warm=2, reps=reps)
 
-    # Sweep 4 wfac x 10 tpa x 2 prune values using symmetric warm-up and repetitions
+    # Sweep 4 wfac x 10 tpa x 2 prune values using symmetric warm-up and repetitions;
+    # report both full 80-point oracle (including out-of-grid 0.20) and 60-point in-space oracle.
     best = None
     best_cfg = None
+    in_best = None
+    in_best_cfg = None
     for wfac in WFACS:
         cw = wfac * WBASE_A
         for prune_on in (0, 1):
@@ -72,14 +76,18 @@ def measure_auto_and_oracle(lib_path: str, prec: str, struct: str, tier: str):
                     continue
                 d3_o = D3("bj", "pbe", cutoff=CUTOFF, cn_cutoff=CN_CUTOFF, precision=prec,
                           kernel="auto", threads_per_atom=tpa, cell_width=cw, prune=prune_on,
-                          library=lib_path, device="gpu")
+                          timing=False, library=lib_path, device="gpu")
                 ms = time_calls(d3_o, z, pos, cell, warm=2, reps=reps)
                 del d3_o
                 if best is None or ms < best:
                     best = ms
                     best_cfg = (tpa, wfac, prune_on)
+                if wfac in IN_SPACE_WFACS and (in_best is None or ms < in_best):
+                    in_best = ms
+                    in_best_cfg = (tpa, wfac, prune_on)
 
     best_tpa, best_wfac, best_prune = best_cfg
+    in_tpa, in_wfac, in_prune = in_best_cfg
     del d3_a
     return {
         "prec": prec,
@@ -96,6 +104,11 @@ def measure_auto_and_oracle(lib_path: str, prec: str, struct: str, tier: str):
         "best_wfac": best_wfac,
         "best_prune": best_prune,
         "ratio": auto_ms / best,
+        "in_best_ms": in_best,
+        "in_best_tpa": in_tpa,
+        "in_best_wfac": in_wfac,
+        "in_best_prune": in_prune,
+        "in_ratio": auto_ms / in_best,
     }
 
 
@@ -104,8 +117,9 @@ def measure_minblocks(lib_std: str, lib_m1: str, struct: str, tier: str, energy_
     z, pos, cell = load_lammps_replicated(struct, k)
     e_bool = bool(energy_on)
 
-    def run_pair(lib_p: str):
-        d3_auto = D3("bj", "pbe", cutoff=CUTOFF, cn_cutoff=CN_CUTOFF, precision="fp32", kernel="auto", library=lib_p, device="gpu")
+    def run_auto(lib_p: str):
+        d3_auto = D3("bj", "pbe", cutoff=CUTOFF, cn_cutoff=CN_CUTOFF, precision="fp32", kernel="auto",
+                     timing=False, library=lib_p, device="gpu")
         n = 0
         while n == 0 or d3_auto.tuning:
             d3_auto.compute(z, pos, cell, True, energy=e_bool)
@@ -114,16 +128,28 @@ def measure_minblocks(lib_std: str, lib_m1: str, struct: str, tier: str, energy_
         reps = 9 if t_probe < 2.0 else 5
         ms_auto = time_calls(d3_auto, z, pos, cell, warm=2, reps=reps, energy=e_bool)
         tpa = d3_auto.threads_per_atom
+        cw = d3_auto.cell_width
+        pr = d3_auto.prune
         del d3_auto
+        return ms_auto, tpa, cw, pr, reps
 
-        d3_fix = D3("bj", "pbe", cutoff=CUTOFF, cn_cutoff=CN_CUTOFF, precision="fp32", kernel="auto",
-                    threads_per_atom=tpa, library=lib_p, device="gpu")
-        ms_fix = time_calls(d3_fix, z, pos, cell, warm=2, reps=reps, energy=e_bool)
-        del d3_fix
-        return ms_auto, ms_fix, tpa
+    m8_auto, tpa8, cw8, pr8, reps8 = run_auto(lib_std)
+    if cw8 <= 0.0:
+        raise RuntimeError(f"lib_std ({lib_std}) does not expose kangd3_cell_width; cannot run controlled ablation")
+    m1_auto, tpa1, _cw1, _pr1, reps1 = run_auto(lib_m1)
+    reps_fix = max(reps8, reps1)
 
-    m8_auto, m8_fix, tpa8 = run_pair(lib_std)
-    m1_auto, m1_fix, tpa1 = run_pair(lib_m1)
+    # Controlled ablation: evaluate BOTH std (m8/10) and m1 at the exact same (tpa8, cw8, pr8)
+    d3_8_fix = D3("bj", "pbe", cutoff=CUTOFF, cn_cutoff=CN_CUTOFF, precision="fp32", kernel="auto",
+                  threads_per_atom=tpa8, cell_width=cw8, prune=pr8, timing=False, library=lib_std, device="gpu")
+    m8_fix = time_calls(d3_8_fix, z, pos, cell, warm=2, reps=reps_fix, energy=e_bool)
+    del d3_8_fix
+
+    d3_1_fix = D3("bj", "pbe", cutoff=CUTOFF, cn_cutoff=CN_CUTOFF, precision="fp32", kernel="auto",
+                  threads_per_atom=tpa8, cell_width=cw8, prune=pr8, timing=False, library=lib_m1, device="gpu")
+    m1_fix = time_calls(d3_1_fix, z, pos, cell, warm=2, reps=reps_fix, energy=e_bool)
+    del d3_1_fix
+
     return {
         "energy": energy_on,
         "struct": struct,
@@ -158,6 +184,7 @@ def main():
         "version", "gpu_tag", "prec", "struct", "tier", "k", "atoms",
         "v2_ms", "v2_tpa", "v2_ntune", "v2_tune_s",
         "best_ms", "best_tpa", "best_wfac", "best_prune", "ratio",
+        "in_best_ms", "in_best_tpa", "in_best_wfac", "in_best_prune", "in_ratio",
     ]
     o_rows = []
     for prec, tier_list in (("fp32", TIERS[:7]), ("fp64", TIERS[:5])):
@@ -168,12 +195,17 @@ def main():
                     VERSION, args.tag, r["prec"], r["struct"], r["tier"], r["k"], r["atoms"],
                     f"{r['auto_ms']:.4f}", r["auto_tpa"], r["ntune"], f"{r['tune_s']:.3f}",
                     f"{r['best_ms']:.4f}", r["best_tpa"], f"{r['best_wfac']:.2f}", r["best_prune"], f"{r['ratio']:.3f}",
+                    f"{r['in_best_ms']:.4f}", r["in_best_tpa"], f"{r['in_best_wfac']:.2f}", r["in_best_prune"], f"{r['in_ratio']:.3f}",
                 ])
                 with oracle_tsv.open("w", encoding="utf-8", newline="") as f:
                     w = csv.writer(f, delimiter="\t")
                     w.writerow(o_cols)
                     w.writerows(o_rows)
-                print(f"[SuiteE:{args.tag}] {prec} {struct} {tier}: v2={r['auto_ms']:.3f} (tpa={r['auto_tpa']}) best={r['best_ms']:.3f} (tpa={r['best_tpa']}) ratio={r['ratio']:.3f}", flush=True)
+                print(
+                    f"[SuiteE:{args.tag}] {prec} {struct} {tier}: v2={r['auto_ms']:.3f} (tpa={r['auto_tpa']}) "
+                    f"best={r['best_ms']:.3f} (ratio={r['ratio']:.3f}) in={r['in_best_ms']:.3f} (in_ratio={r['in_ratio']:.3f})",
+                    flush=True,
+                )
 
     mb_tsv = out_dir / f"suite_e_minblocks_{args.tag}.tsv"
     m_cols = ["version", "gpu_tag", "energy", "struct", "tier", "k", "atoms", "m8_auto_ms", "m1_auto_ms", "ratio_auto", "m8_fix_ms", "m1_fix_ms", "ratio_fix", "tpa8", "tpa1"]

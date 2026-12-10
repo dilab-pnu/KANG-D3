@@ -328,7 +328,7 @@ def run_suite(device="gpu"):
                 report("install.sh aborts when cp fails", 0.0 if rc_ro != 0 else 1.0, 0.5)
 
     # P0 option parsing, version, and C API rcut3 sentinel checks
-    report("package version is 0.1.1", 0.0 if __version__ == "0.1.1" else 1.0, 0.5)
+    report("package version is 0.1.2", 0.0 if __version__ == "0.1.2" else 1.0, 0.5)
     n_t, p_t, c_t, pbc_t = struct_triclinic_small()
     e_2b = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", device=device).compute(n_t, p_t, c_t, pbc_t)["energy"]
     e_atm_off = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", atm="off", device=device).compute(n_t, p_t, c_t, pbc_t)["energy"]
@@ -387,15 +387,19 @@ def run_suite(device="gpu"):
     report("C API non-periodic triclinic outside box |dE|", abs(e_out.value - e_in.value), 1e-12)
     report("C API non-periodic triclinic outside box |dF|", np.abs(f_out - f_in).max(), 1e-12)
 
-    # Auto-tuner reset after completion must re-enter tuning on option/method/cutoff changes
+    # Auto-tuner reset, warm-up cap, getter properties, and ATM fast convergence
     if device == "gpu":
         n_if, p_if, c_if, pbc_if = struct_interface(True)
         d_tune = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp32", kernel="auto", device="gpu")
-        for _ in range(3000):
+        n_steps_2b = 0
+        for _ in range(300):
             d_tune.compute(n_if, p_if, c_if, pbc_if)
+            n_steps_2b += 1
             if not d_tune.tuning:
                 break
-        report("kernel auto finishes tuning", 0.0 if not d_tune.tuning else 1.0, 0.5)
+        report("kernel auto finishes tuning (<300 calls)", 0.0 if not d_tune.tuning else 1.0, 0.5)
+        report("tuned cell_width positive", 0.0 if d_tune.cell_width > 0.0 else 1.0, 0.5)
+        report("tuned prune in {0,1}", 0.0 if d_tune.prune in (0, 1) else 1.0, 0.5)
         for label, setter in [
             ("set_cutoffs", lambda: d_tune._lib.kangd3_set_cutoffs(d_tune._h, rc - 1.0, rcn)),
             ("set_method", lambda: d_tune._lib.kangd3_set_method(d_tune._h, b"original", b"pbe")),
@@ -406,6 +410,17 @@ def run_suite(device="gpu"):
             d_tune.compute(n_if, p_if, c_if, pbc_if)
             still_tuning_after = d_tune.tuning
             report(f"auto-tuner resets after {label}", 0.0 if (still_tuning_before and still_tuning_after) else 1.0, 0.5)
+        # ATM auto-tuning must skip 2-body tpa sweep and converge rapidly
+        d_atm_auto = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp32", kernel="auto", atm=True, rcut3=10.0, device="gpu")
+        n_steps_atm = 0
+        for _ in range(80):
+            r_atm_auto = d_atm_auto.compute(n_if, p_if, c_if, pbc_if)
+            n_steps_atm += 1
+            if not d_atm_auto.tuning:
+                break
+        report("ATM kernel auto finishes tuning (<=80 calls)", 0.0 if not d_atm_auto.tuning else 1.0, 0.5)
+        r_atm_blk = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp32", kernel="block", atm=True, rcut3=10.0, device="gpu").compute(n_if, p_if, c_if, pbc_if)
+        report("ATM kernel auto matches block |dF|", np.abs(r_atm_auto["forces"] - r_atm_blk["forces"]).max(), 1e-5)
 
     # ASE KangD3Calculator check (when ASE is installed)
     if KangD3Calculator is not None:
