@@ -1,8 +1,20 @@
-# KANG-D3
+<p align="center">
+  <img src="docs/logo.png" width="112" alt="KANG-D3 Icon">
+</p>
 
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24855088.svg)](https://doi.org/10.5281/zenodo.24855088)
+<h1 align="center">KANG-D3</h1>
 
-**Kernel-Accelerated, N-linear GPU DFT-D3 for LAMMPS and Python**
+<p align="center">
+  <strong>Kernel-Accelerated, N-linear GPU DFT-D3 for LAMMPS and Python</strong>
+</p>
+
+<p align="center">
+  <a href="https://doi.org/10.5281/zenodo.24855088"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.24855088.svg" alt="DOI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--2.0-1E7A56.svg" alt="GPL-2.0 License"></a>
+  <img src="https://img.shields.io/badge/Version-0.1.2-356996.svg" alt="Version 0.1.2">
+  <img src="https://img.shields.io/badge/CUDA-11.8%2B%20%7C%2012.8-2B8C9E.svg" alt="CUDA 11.8+ | 12.8">
+  <img src="https://img.shields.io/badge/Interfaces-LAMMPS%20%7C%20Python%20%7C%20ASE%20%7C%20C-356996.svg" alt="LAMMPS | Python | ASE | C">
+</p>
 
 - **K**ernel-**A**ccelerated: full real-space DFT-D3 evaluation in dedicated CUDA kernels with live dual-anchor autotuning
 - **N**-linear **G**PU: neighbor-list-free spatial cell traversal keeping two-body GPU memory below 697 MiB (`mixed`) / 879 MiB (`fp64`) past one million atoms
