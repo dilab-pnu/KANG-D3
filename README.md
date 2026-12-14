@@ -73,7 +73,7 @@ Each atom is processed by 1 to 512 GPU threads (`tpa`) that reduce partial sums 
 | CUDA Toolkit (`nvcc`) | 12.8 / 13.0 (11.8+ supported) |
 | C++17 compiler & CMake | GCC >= 9 (tested: GCC 12.1.1), CMake >= 3.18 |
 | Python (for `kangd3` / ASE) | Python >= 3.9, `numpy >= 1.20` (`ase >= 3.22` optional) |
-| LAMMPS (for `pair_style d3/kang`) | CMake build (`stable 30 Sep 2026` tested), `units metal`, `-D PKG_MOLECULE=ON` for `atom_style molecular` data files |
+| LAMMPS (for `pair_style d3/kang`) | CMake build (`stable 30 Sep 2026` tested), `units metal` |
 
 ## Installation
 
@@ -137,7 +137,6 @@ cd lammps
 cmake -S cmake -B build \
   -D CMAKE_BUILD_TYPE=Release \
   -D CMAKE_CUDA_ARCHITECTURES=89 \
-  -D PKG_MOLECULE=ON \
   -D BUILD_MPI=ON
 cmake --build build -j 8
 ./build/lmp -h | grep d3/kang
@@ -191,7 +190,6 @@ cd examples
 - **`nvcc not found` / `Could not find CUDAToolkit`**: load your CUDA module or set `CUDA_HOME` and add `$CUDA_HOME/bin` to `PATH`.
 - **`could not auto-detect an NVIDIA GPU`**: pass `CUDAARCHS=<arch>` (for `pip install`) or `-D CMAKE_CUDA_ARCHITECTURES=<arch>` (for `cmake`).
 - **`unsupported GNU version` from `nvcc`**: pass `CMAKE_ARGS="-DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-12"`.
-- **`Unrecognized atom style 'molecular'`**: rebuild LAMMPS with `-D PKG_MOLECULE=ON`.
 - **`libkangd3.so not found`**: run `pip install --no-build-isolation .` (or set `KANGD3_LIB=/path/to/libkangd3.so`).
 - **`pair_style hybrid/overlay` fails with `zero`**: use `original` (not `zero`) for Grimme zero damping.
 
