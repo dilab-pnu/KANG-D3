@@ -211,7 +211,7 @@ All `v0.1.2` benchmarks ([contrib/bench_v010/](contrib/bench_v010/), raw tables 
 ![MACE-MPA-0 coupling overhead](docs/fig6_mace.png)
 
 - Three-body ATM (`r_cut,3 = 21.17` Å, `T1–T6`): completes `T6` (112,640–131,072 atoms) in `2.10–5.26 s/step` (LAMMPS) and `2.89–7.05 s/call` (Python) within `437–607 MiB` VRAM (`107–253×` faster than `LASP-D3 ATM fp32`, `60–77×` faster in `fp64` than 6-thread `simple-dftd3`). Single-anchor ATM autotuning allows all three systems to complete through `T4` (`15,840–16,384` atoms) in `fp64`.
-- Coupled MACE-MPA-0 MD (`Symmetrix v0.1.2`, `fp32`, 300 K NVE, `T1–T6`): two-body `mixed` `d3/kang` adds `+11.9% to +13.9%` step time at `T6` (`+11.9% to +33.5%` across `T1–T6`) and `0–70 MiB` VRAM on top of the `8.7–11.1 GiB` MLIP footprint; `2B + ATM` takes `2.25–5.29 s/step` at `T6` (`7.0–14.2×` total multiplier vs. MACE alone).
+- Coupled MACE-MPA-0 MD (`Symmetrix-XL v0.1.2`, `fp32`, 300 K NVE, `T1–T6`): two-body `mixed` `d3/kang` adds `+11.9% to +13.9%` step time at `T6` (`+11.9% to +33.5%` across `T1–T6`) and `0–70 MiB` VRAM on top of the `8.7–11.1 GiB` MLIP footprint; `2B + ATM` takes `2.25–5.29 s/step` at `T6` (`7.0–14.2×` total multiplier vs. MACE alone).
 
 ## Limitations
 
