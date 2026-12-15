@@ -15,7 +15,7 @@ export SYMMETRIX_BACKEND=cuda12-$ARCH
 export SYMMETRIX_JIT_CACHE="${SYMMETRIX_JIT_CACHE:-$(kangd3_sym_orig_dir "$ARCH")/jit-cache}"
 export OPENBLAS_NUM_THREADS=1
 LMP_BIN="${LMP_BIN:-$(kangd3_sym_dir "$ARCH")/lammps-install/bin/lmp}"
-[ -x "$LMP_BIN" ] || { echo "Symmetrix d3/kang build not found: $LMP_BIN (contrib/slurm/build/submit_build.sh sym $ARCH)"; exit 1; }
+[ -x "$LMP_BIN" ] || { echo "Symmetrix-XL d3/kang build not found: $LMP_BIN (contrib/slurm/build/submit_build.sh sym $ARCH)"; exit 1; }
 MODEL="$(kangd3_sym_model "$ARCH")"
 LMP_ARGS="-k on g 1 -sf kk -pk kokkos newton on neigh half gpu/aware off"
 JIT_ARGUMENTS="$(symmetrix_prepare_jit_device_artifact --model "$MODEL" --precision float32 --lammps-arguments)"

@@ -140,7 +140,7 @@ from kangd3 import D3, KangD3Calculator
 
 d3 = D3(damping="bj", functional="pbe")              # same keywords as the pair style
 r = d3.compute(numbers, positions, cell, pbc=True)   # Angstrom in
-r["energy"], r["forces"], r["stress"]                # eV, eV/A, eV/A^3 (ASE order)
+r["energy"], r["forces"], r["stress"]                # eV, eV/Å, eV/Å³ (ASE order)
 
 # Forces-only evaluation or three-body ATM:
 f_only = d3.compute(numbers, positions, cell, pbc=True, energy=False)
@@ -186,7 +186,7 @@ Evaluated against both the 60-point in-space oracle (`wfac` in `{0.25, 0.40, 0.5
 
 ## Performance
 
-All `v0.1.2` benchmarks ([contrib/bench_v010/](contrib/bench_v010/), raw tables in [results/v0.1.2/](results/v0.1.2/)) evaluate PBE-D3(BJ) (`cutoff = 50.2021628` Å, `cn_cutoff = 21.1670904` Å) on an NVIDIA RTX 4090 (24 GB).
+All `v0.1.2` benchmarks ([contrib/bench_v010/](contrib/bench_v010/), raw tables in [results/v0.1.2/](results/v0.1.2/)) evaluate PBE-D3(BJ) (`cutoff = 50.2021628` Å, `cn_cutoff = 21.1670904` Å) on an NVIDIA RTX 4090 (24 GiB).
 
 ### Two-body throughput & GPU memory (`T1–T8`, up to 1.05M atoms)
 

@@ -1,6 +1,6 @@
-# Unified `v0.1.0` Benchmark Suite (`contrib/bench_v010/`)
+# Benchmark Suite (`contrib/bench_v010/`)
 
-Scripts used to generate all `v0.1.0` benchmark tables archived in [`results/v0.1.0/`](../../results/v0.1.0/).
+Scripts used to generate the benchmark tables archived in [`results/v0.1.2/`](../../results/v0.1.2/) (and prior `v0.1.0`/`v0.1.1` releases).
 All suites evaluate PBE-D3(BJ) (`cutoff = 50.2021628` Å, `cn_cutoff = 21.1670904` Å) on the three canonical unit cells in [`examples/`](../../examples/) (`al_alkane.data`, `water.data`, `hea.data`) replicated across tiers `T1–T8` (255 to 1,048,576 atoms).
 
 ## Suites
@@ -15,4 +15,4 @@ All suites evaluate PBE-D3(BJ) (`cutoff = 50.2021628` Å, `cn_cutoff = 21.167090
 
 ## Usage
 
-Configure cluster paths and environments in `contrib/slurm/site.sh` (or via environment variables such as `KANGD3_BENCH_BASE`, `KANGD3_LMP`, `KANGD3_LIB`, `LASPD3_LIB`, `LASPD3_LIB_FP64`, `KANGD3_MACE_MODEL`), build the `v0.1.0` binaries with `build_v010.sbatch`, and submit the corresponding `run_suite_{a..e}.sbatch` scripts. Each script writes a SHA-256 provenance `manifest.json` alongside its TSV output.
+Configure cluster paths and environments in `contrib/slurm/site.sh` (or via environment variables such as `KANGD3_BENCH_BASE`, `KANGD3_LMP`, `KANGD3_LIB`, `LASPD3_LIB`, `LASPD3_LIB_FP64`, `KANGD3_MACE_MODEL`), build the benchmark binaries with `build_v010.sbatch`, and submit the corresponding `run_suite_{a..e}.sbatch` scripts. Each script writes a SHA-256 provenance `manifest.json` alongside its TSV output.

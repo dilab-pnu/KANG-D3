@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Suite C: Unified KANG-D3 v0.1.0 three-body ATM benchmark (LAMMPS, Python, rcut3 sweep)."""
+"""Suite C: KANG-D3 three-body ATM benchmark (LAMMPS, Python, rcut3 sweep)."""
 from __future__ import annotations
 
 import argparse

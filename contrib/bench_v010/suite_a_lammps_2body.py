@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Suite A: Unified LAMMPS two-body DFT-D3 benchmark (RTX 4090, matched T1-T8 tiers)."""
+"""Suite A: LAMMPS two-body DFT-D3 benchmark (RTX 4090, matched T1-T8 tiers)."""
 from __future__ import annotations
 
 import argparse
