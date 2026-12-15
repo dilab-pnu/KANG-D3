@@ -12,7 +12,7 @@ Cluster-specific paths, partitions, modules, and conda environments are configur
 | `build/build-laspd3.sh ARCH` | Clones and builds LASP-D3 (`libd3.so`) for comparison benchmarks |
 | `validate/submit.sbatch` | Single-point and NVE MD parity checks (`mliap` or `sym`) |
 | `validate/run_unit_tests.sbatch` | Runs CPU/GPU unit tests (`test/run_tests.py`, `python/tests/test_kangd3.py`) |
-| `../bench_v010/` | Unified `v0.1.0` benchmark suite (`Suites A–E`, `T1–T8`) |
+| `../bench_v010/` | Benchmark suite (`Suites A–E`, `T1–T8`; `v0.1.0`–`v0.1.2`) |
 
 Examples (from the repository root):
 

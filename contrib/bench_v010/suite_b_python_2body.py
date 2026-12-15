@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Suite B: Unified Python two-body DFT-D3 timing and accuracy benchmark (RTX 4090, matched T1-T8)."""
+"""Suite B: Python two-body DFT-D3 timing and accuracy benchmark (RTX 4090, matched T1-T8)."""
 from __future__ import annotations
 
 import argparse

@@ -35,7 +35,7 @@ kangd3_arch_for_partition() {
 : "${KANGD3_CONDA_SYM:=mace}"
 : "${KANGD3_CONDA_COMPARE:=d3cmp}"
 : "${KANGD3_CUDA_HOME:=${CUDA_HOME:-/usr/local/cuda}}"
-# 1 = unpack CUDA archive to node-local scratch for Symmetrix builds
+# 1 = unpack CUDA archive to node-local scratch for Symmetrix-XL builds
 : "${KANGD3_CUDA_LOCAL:=0}"
 kangd3_cuda_tar() { echo "${KANGD3_CUDA_TAR:-$(dirname "$KANGD3_CUDA_HOME")/$(basename "$KANGD3_CUDA_HOME")-build.tar}"; }
 : "${KANGD3_HOST_CXX:=/usr/bin/g++}"
