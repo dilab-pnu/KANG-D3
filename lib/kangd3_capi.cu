@@ -162,9 +162,9 @@ int kangd3_compute(kangd3_calc *c, int n, const double *positions, const int *ty
         }
         if (g.atm) {                          // rthr3 follows the cutoffs set so far
             const double rn = std::sqrt(g.cnthr);
-            double r = c->rcut3 > 0.0 ? c->rcut3 / kangd3::AU_TO_ANG : std::min(21.1670904 / kangd3::AU_TO_ANG, rn);
-            if (r > rn && r <= rn * (1.0 + 1.0e-12)) r = rn;
-            g.rthr3 = r * r;
+            const double r = c->rcut3 > 0.0 ? c->rcut3 / kangd3::AU_TO_ANG : std::min(21.1670904 / kangd3::AU_TO_ANG, rn);
+            if (r >= rn && r <= rn * (1.0 + 1.0e-12)) g.rthr3 = g.cnthr;
+            else g.rthr3 = r * r;
         }
         g.compute(n, positions, types, lattice, origin, pbc);
         for (double x : g.f_host)

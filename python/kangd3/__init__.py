@@ -411,10 +411,12 @@ try:
         implemented_properties = ["energy", "free_energy", "forces", "stress", "energies"]
 
         def __init__(self, damping="bj", functional="pbe", cutoff=50.2, cn_cutoff=20.0, precision="fp32",
-                     kernel="auto", threads_per_atom=0, device="gpu", atm=False, rcut3=None, **kwargs):
+                     kernel="auto", threads_per_atom=0, device="gpu", atm=False, rcut3=None,
+                     cell_width=0.0, prune="auto", fast_math=True, timing=False, library=None, **kwargs):
             super().__init__(**kwargs)
-            self.d3 = D3(damping, functional, cutoff, cn_cutoff, precision, kernel, threads_per_atom, device=device,
-                         atm=atm, rcut3=rcut3)
+            self.d3 = D3(damping, functional, cutoff, cn_cutoff, precision, kernel, threads_per_atom,
+                         cell_width=cell_width, device=device, timing=timing, library=library,
+                         prune=prune, fast_math=fast_math, atm=atm, rcut3=rcut3)
 
         def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
             super().calculate(atoms, properties, system_changes)

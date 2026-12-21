@@ -14,14 +14,36 @@ from pathlib import Path
 from statistics import median
 from typing import Any
 
-VERSION = os.environ.get("KANGD3_BENCH_VERSION", "0.1.0")
+REPO = Path(__file__).resolve().parents[2]
+
+
+def _detect_version() -> str:
+    env_ver = os.environ.get("KANGD3_BENCH_VERSION", "").strip()
+    if env_ver:
+        return env_ver
+    try:
+        out = subprocess.check_output(
+            ["git", "-C", str(REPO), "describe", "--tags", "--always", "--dirty"],
+            stderr=subprocess.DEVNULL, text=True, timeout=5,
+        ).strip()
+        if out:
+            return out
+    except Exception:
+        pass
+    init_py = REPO / "python" / "kangd3" / "__init__.py"
+    if init_py.is_file():
+        m = re.search(r'__version__\s*=\s*"([^"]+)"', init_py.read_text(encoding="utf-8"))
+        if m:
+            return m.group(1)
+    return "unknown"
+
+
+VERSION = _detect_version()
 CUTOFF = 50.2021628
 CN_CUTOFF = 21.1670904
 RCUT3 = 21.1670904
 AU = 0.52917726
 HA = 27.21138505
-
-REPO = Path(__file__).resolve().parents[2]
 
 STRUCTS = {
     "al_alkane": {

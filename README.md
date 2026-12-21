@@ -33,7 +33,7 @@
 
 ![KANG-D3 architecture, autotuning, and cross-GPU scaling](docs/fig1_architecture.png)
 
-1. Host spatial binning wraps atoms into the periodic box, sorts them into uniform cubic cells (`order`, `cxyz`, `cell_start`), and stores cell-relative coordinates so no $O(N N_{\text{neigh}})$ pair list is materialized.
+1. Host spatial binning wraps atoms into the periodic box, sorts them into uniform parallelepiped cells (`order`, `cxyz`, `cell_start`), and stores cell-relative coordinates so no $O(N N_{\text{neigh}})$ pair list is materialized.
 2. Pass 1 (`r_cut,CN`) evaluates fractional coordination numbers and normalizes Gaussian $C_6$ interpolation weights in `fp64`, factorizing $C_6^{ij} = \sum_a p_a(i) G_a(j, Z_i)$ into compact per-atom arrays so no per-pair exponentials or $C_6$ tables are stored.
 3. Pass 2 (`r_cut,2`) evaluates two-body energy, forces, virial, and $\partial E/\partial\mathrm{CN}$ on the fly across overlapping cells.
 4. An optional ATM pass (`three_body yes` / `atm=True`) evaluates three-body Axilrod-Teller-Muto triplets in 128-thread shared-memory tiles using a per-resident-block neighbor buffer capped at 2 GiB.
@@ -45,7 +45,7 @@ Supported features:
 - Damping: zero (`original`), Becke-Johnson (`bj`), and modified zero/BJ (`zerom`, `bjm`; Smith et al., *J. Phys. Chem. Lett.* **7**, 2197, 2016)
 - Functionals: all zero/BJ functionals from [dftd3-lib](https://github.com/dftbplus/dftd3-lib) plus the 8 D3M functionals (**PBE-D3(BJ) was benchmarked**)
 - Outputs: two-body energy, forces, global and per-atom virial, per-atom energy, forces-only mode (`energy=False` in Python; automatic on non-thermo LAMMPS steps), and optional three-body ATM (`three_body yes` / `atm=True`)
-- Geometries: orthogonal and triclinic boxes, periodic or non-periodic along each axis, and unit cells smaller than the cutoff
+- Geometries: orthogonal and triclinic boxes (including LAMMPS general-triclinic inputs, which LAMMPS transforms internally into its restricted-triclinic frame), periodic or non-periodic along each axis, and unit cells smaller than the cutoff
 
 ## Requirements
 
@@ -161,7 +161,7 @@ All optimizations are enabled by default.
 | `threads_per_atom` | fixed value `1, 2, 4, ..., 512`; overrides `kernel` | |
 | `cell` | cell width, Å | tuned with `kernel auto`, else `0.5 × max(cn_cutoff, 0.421637 × cutoff)` |
 | `prune` | `yes`, `no`, `auto`: skip out-of-range cells (exact) | `auto` |
-| `retune` | `yes`, `no`: re-tune on atom/offset shift (>10%) or timing drift (>15% after 500 calls) | `yes` |
+| `retune` | `yes`, `no`: re-tune on timing drift (>15% after 500 calls); structural shifts (>10% in atom or offset count) always re-tune | `yes` |
 | `math` | `fast`, `strict`: rational BJ polynomial without `sqrt` | `fast` |
 | `three_body` | `yes`, `no`: enable three-body ATM term ($s_9 = 1$) | `no` |
 | `rcut3` | ATM cutoff in Å (at most `cn_cutoff`) | `min(21.1670904, cn_cutoff)` |
@@ -178,7 +178,7 @@ Evaluated against both the 60-point in-space oracle (`wfac` in `{0.25, 0.40, 0.5
 
 ## Accuracy
 
-- Unit tests (`python/tests/test_kangd3.py`): CPU `fp64` matches [simple-dftd3](https://github.com/dftd3/simple-dftd3) to `4e-15` (energy), `4e-12` (forces), and `3e-12` (virial) with matched Bohr-to-Å constants.
+- Unit tests (`test/run_tests.py` for strict C++/CPU parity; `python/tests/test_kangd3.py` for Python/C/GPU interface checks): CPU `fp64` matches [simple-dftd3](https://github.com/dftd3/simple-dftd3) to `4e-15` (energy), `4e-12` (forces), and `3e-12` (virial) with matched Bohr-to-Å constants.
 - System-scale parity (`results/v0.1.2/suite_b_d3cmp.tsv`, `suite_c_python_atm.tsv`) at `cutoff = 50.2021628` Å, `cn_cutoff = 21.1670904` Å:
   - Two-body `mixed` vs. `fp64` (`T1–T8`, up to 1,048,576 atoms): `<= 7.49e-8` eV/atom (energy), `<= 1.08e-7` eV/Å (max componentwise force).
   - Two-body `fp64` vs. `simple-dftd3` (`T1–T4`, 12 cases): `<= 1.63e-9` eV/atom, `<= 1.41e-8` eV/Å (`AU_TO_ANG = 0.52917726` vs. CODATA `0.52917721090449243`).

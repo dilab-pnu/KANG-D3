@@ -63,10 +63,10 @@ def run_suite(device="gpu"):
             try:
                 e, f, w = reference(numbers, pos, cell, pbc, "bj" if damping == "bj" else "zero", rc, rcn)
                 print(f"{name} {damping} vs simple-dftd3")
-                report("energy (relative)", abs(r["energy"] - e) / abs(e), 1e-5)
-                report("forces (max |dF| / max |F|)", np.abs(r["forces"] - f).max() / np.abs(f).max(), 1e-4)
+                report("energy (relative)", abs(r["energy"] - e) / abs(e), 5e-6)
+                report("forces (max |dF| / max |F|)", np.abs(r["forces"] - f).max() / np.abs(f).max(), 5e-6)
                 vir = np.array([w[0, 0], w[1, 1], w[2, 2], w[0, 1], w[0, 2], w[1, 2]])
-                report("virial (max |dW| / max |W|)", np.abs(-r["virial"] - vir).max() / np.abs(vir).max(), 1e-4)
+                report("virial (max |dW| / max |W|)", np.abs(-r["virial"] - vir).max() / np.abs(vir).max(), 5e-6)
             except ImportError:
                 print("  simple-dftd3 not installed (pip install dftd3): reference check skipped")
 
@@ -422,16 +422,40 @@ def run_suite(device="gpu"):
         r_atm_blk = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp32", kernel="block", atm=True, rcut3=10.0, device="gpu").compute(n_if, p_if, c_if, pbc_if)
         report("ATM kernel auto matches block |dF|", np.abs(r_atm_auto["forces"] - r_atm_blk["forces"]).max(), 1e-5)
 
+    # G1: extreme short-range heavy dimer in zero/zerom fp32 must remain finite (exercises both t6d6 and t8d8 guards)
+    short_nums = np.array([55, 55], dtype=np.int32)   # Cs-Cs: at r = 0.01 A, both u6 > 615 and u8 > 505 overflow fp32
+    short_pos = np.array([[0.0, 0.0, 0.0], [0.01, 0.0, 0.0]], dtype=np.float64)
+    for damp_g1, func_g1 in (("original", "pbe"), ("zerom", "b-p")):
+        r_g1 = D3(damp_g1, func_g1, cutoff=rc, cn_cutoff=rcn, precision="fp32", device=device).compute(short_nums, short_pos)
+        g1_ok = bool(np.isfinite(r_g1["energy"]) and np.isfinite(r_g1["forces"]).all())
+        report(f"G1 short-range {damp_g1}/{func_g1} fp32 finite", 0.0 if g1_ok else 1.0, 0.5)
+
+    # B3: alternating energy=False / energy=True steps during GPU kernel auto must converge cleanly on majority regime
+    if device == "gpu":
+        ref_b3 = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", kernel="thread", device="gpu").compute(n_if, p_if, c_if, pbc_if)
+        d_b3 = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp32", kernel="auto", device="gpu")
+        for step in range(300):
+            r_b3 = d_b3.compute(n_if, p_if, c_if, pbc_if, energy=(step % 5 == 0))
+            if not d_b3.tuning:
+                break
+        report("B3 kernel auto converges with mixed energy=T/F (<300 calls)", 0.0 if not d_b3.tuning else 1.0, 0.5)
+        r_b3_ev = d_b3.compute(n_if, p_if, c_if, pbc_if, energy=True)
+        report("B3 post-tune forces match fp64", np.abs(r_b3_ev["forces"] - ref_b3["forces"]).max(), 1e-5)
+
     # ASE KangD3Calculator check (when ASE is installed)
     if KangD3Calculator is not None:
         from ase import Atoms
         atoms = Atoms(numbers=n_t, positions=p_t, cell=c_t, pbc=pbc_t)
-        atoms.calc = KangD3Calculator("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", device=device)
-        r_ref_ase = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", device=device).compute(n_t, p_t, c_t, pbc_t, atom_energies=True)
+        atoms.calc = KangD3Calculator("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", kernel="block",
+                                      device=device, cell_width=10.0, prune=False, fast_math=False, timing=True)
+        r_ref_ase = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", kernel="block", device=device,
+                       cell_width=10.0, prune=False, fast_math=False).compute(n_t, p_t, c_t, pbc_t, atom_energies=True)
         report("ASE KangD3Calculator energy", abs(atoms.get_potential_energy() - r_ref_ase["energy"]), 1e-12)
         report("ASE KangD3Calculator forces", np.abs(atoms.get_forces() - r_ref_ase["forces"]).max(), 1e-12)
         report("ASE KangD3Calculator stress", np.abs(atoms.get_stress() - r_ref_ase["stress"]).max(), 1e-12)
         report("ASE KangD3Calculator energies", np.abs(atoms.get_potential_energies() - r_ref_ase["energies"]).max(), 1e-12)
+        nc_ase, _ = atoms.calc.d3.timing()
+        report("ASE KangD3Calculator forwards timing/options", 0.0 if (nc_ase >= 1 and abs(atoms.calc.d3.cell_width - 10.0) < 1e-6 and atoms.calc.d3.prune == 0) else 1.0, 0.5)
 
     return ok
 
