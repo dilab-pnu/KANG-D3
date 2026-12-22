@@ -233,6 +233,8 @@ void PairD3Kang::settings(int narg, char **arg) {
     if (comm->me == 0)
         utils::logmesg(lmp, "pair d3/kang: cutoff {:.4f} A, CN cutoff {:.4f} A\n", rcut_ang, rcn_ang);
     rthr3 = 0.0;
+    if (!atm && rcut3_ang > 0.0)
+        error->all(FLERR, "pair d3/kang: rcut3 cannot be set when three_body is no");
     if (atm) {
         const double rc3_dftd3 = 40.0 * kangd3::AU_TO_ANG;      // 21.1670904 A
         if (rcut3_ang < 0.0) rcut3_ang = std::min(rc3_dftd3, rcn_ang);

@@ -452,6 +452,9 @@ class Engine {
         mon_calls = 0;
         mon_ema = 0.0f;
         mon_ref = 0.0f;
+        tune_ev = -1;
+        ev_mismatch_streak = 0;
+        warm_ev_cnt[0] = warm_ev_cnt[1] = 0;
     }
     void invalidate_device() {
         sf.types_uploaded = sd.types_uploaded = false;
@@ -558,6 +561,9 @@ class Engine {
                 pt_left = 0;
                 prune_choice = 1;
                 mon_calls = 0;
+                tune_ev = -1;
+                ev_mismatch_streak = 0;
+                warm_ev_cnt[0] = warm_ev_cnt[1] = 0;
             }
             if (!tune_force && width_tunable()) {      // new system: time all cell widths again
                 wtuning = true;
@@ -736,11 +742,23 @@ class Engine {
         if (pt_left > 0) return pt_left > TUNE_REP ? 0 : 1;
         return prune_choice;
     }
-    // drift monitor of the chosen setting
+    // drift monitor of the chosen setting (tracks the same need_ev regime as autotuning)
     long mon_calls = 0;
     float mon_ema = 0.0f, mon_ref = 0.0f;
-    void monitor(float ms) {
+    int tune_ev = -1;             // latched need_ev (0 or 1) for the active tuning/monitoring regime
+    int ev_mismatch_streak = 0;   // consecutive mismatched-need_ev calls
+    int warm_ev_cnt[2] = {0, 0};  // need_ev counts observed during warm-up (selects majority regime)
+    void monitor(float ms, int cur_ev) {
         if (!retune || tuned_tpa == 0) return;
+        if (tune_ev >= 0 && cur_ev != tune_ev) {
+            // ignore isolated thermo/E+V steps; trigger clean retune on a sustained regime switch
+            if (++ev_mismatch_streak >= 8) {
+                reset_tuning();
+                nretune++;
+            }
+            return;
+        }
+        ev_mismatch_streak = 0;
         mon_ema = (mon_calls == 0) ? ms : 0.95f * mon_ema + 0.05f * ms;
         if (++mon_calls == 50) mon_ref = mon_ema;
         if (mon_calls > 500 && std::fabs(mon_ema - mon_ref) > 0.15f * mon_ref) {
@@ -749,8 +767,14 @@ class Engine {
         }
     }
 
-    void record_trial(float ms) {
+    void record_trial(float ms, int cur_ev) {
         if (tuned_tpa > 0 && pt_left > 0) {
+            if (tune_ev < 0) tune_ev = cur_ev;
+            if (cur_ev != tune_ev) {
+                if (++ev_mismatch_streak >= 8) reset_tuning();   // sustained regime switch: restart cleanly
+                return;
+            }
+            ev_mismatch_streak = 0;
             const int on = pt_left > TUNE_REP ? 0 : 1;
             if ((pt_left - 1) % TUNE_REP != TUNE_REP - 1) pt_ms[on] += ms / (TUNE_REP - 1);   // first call after the switch not counted
             if (--pt_left == 0) {
@@ -762,10 +786,19 @@ class Engine {
         }
         if (tuned_tpa > 0 || cand.empty()) return;
         if (warm_left > 0.0) {
+            warm_ev_cnt[cur_ev ? 1 : 0]++;
             warm_left -= ms;
             if (--warm_calls_left <= 0) warm_left = 0.0;
+            if (warm_left <= 0.0 && tune_ev < 0)
+                tune_ev = (warm_ev_cnt[1] > warm_ev_cnt[0]) ? 1 : 0;
             return;
         }
+        if (tune_ev < 0) tune_ev = cur_ev;
+        if (cur_ev != tune_ev) {
+            if (++ev_mismatch_streak >= 8) reset_tuning();       // sustained regime switch: restart cleanly
+            return;
+        }
+        ev_mismatch_streak = 0;
         // each candidate runs TUNE_REP calls in a row, as in production; the first one after the
         // switch is not counted, the others are averaged
         if (trial % TUNE_REP > 0) cand_ms[trial / TUNE_REP] += ms / (TUNE_REP - 1);
@@ -1124,7 +1157,8 @@ class Engine {
         if (record_gpu_ms) {
             float ms = 0.0f;
             cuda_check(cudaEventElapsedTime(&ms, ev0, ev1), "cudaEventElapsedTime", e);
-            if (measuring) record_trial(ms); else monitor(ms);
+            const int cur_ev = need_ev ? 1 : 0;
+            if (measuring) record_trial(ms, cur_ev); else monitor(ms, cur_ev);
         }
         if (dev_mem_used_mib < 0) {
             size_t fr = 0, tot = 0;

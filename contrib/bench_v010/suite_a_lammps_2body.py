@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import csv
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -202,8 +203,15 @@ def main():
                 ms = parse_lammps_loop_ms(combined, nsteps) if rc == 0 else None
                 if rc != 0 or ms is None:
                     fail_status = classify_failure(rc if rc != 0 else 1, combined)
-                    last_lines = " | ".join(ln.strip() for ln in combined.splitlines()[-5:] if ln.strip())
-                    fail_note = last_lines[:180]
+                    err_lines = [
+                        ln.strip() for ln in combined.splitlines()
+                        if ln.strip() and re.search(r"ERROR|Exception|Segmentation|Aborted|Killed|out of memory|cuda error|TIMEOUT", ln, re.I)
+                    ]
+                    if err_lines:
+                        fail_note = " | ".join(err_lines[:3])[:300]
+                    else:
+                        last_lines = " | ".join(ln.strip() for ln in combined.splitlines()[-5:] if ln.strip())
+                        fail_note = last_lines[:300]
                     rep_mibs.append(mstat["peak_delta_mib"])
                     rep_el.append(el)
                     break
