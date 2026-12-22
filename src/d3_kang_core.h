@@ -711,9 +711,12 @@ KANGD3_FN void pair_term(const View<R> &v, const R *q, R c6, R r2, R &x1, R &res
         const R r6_rc = r2_rc * r2_rc * r2_rc;
         const R r8_rc = r6_rc * r2_rc;
         const R s8r42 = q[2];
+        // Guard t*damp against (+Inf)*0 = NaN at extreme short range in fp32 (BJ path is unaffected).
+        const R t6d6 = (damp6 == static_cast<R>(0)) ? static_cast<R>(0) : (t6 * damp6);
+        const R t8d8 = (damp8 == static_cast<R>(0)) ? static_cast<R>(0) : (t8 * damp8);
         x1 = static_cast<R>(6.0) * c6 * r8_rc *
-             (s6 * damp6 * (static_cast<R>(14.0) * t6 * damp6 - one) +
-              r2_rc * s8r42 * damp8 * (static_cast<R>(48.0) * t8 * damp8 - static_cast<R>(4.0)));
+             (s6 * damp6 * (static_cast<R>(14.0) * t6d6 - one) +
+              r2_rc * s8r42 * damp8 * (static_cast<R>(48.0) * t8d8 - static_cast<R>(4.0)));
         rest = r6_rc * (s6 * damp6 + static_cast<R>(3.0) * r2_rc * s8r42 * damp8);
     } else if (v.damping == DAMP_ZEROM) {
         /* modified zero damping: f_n = 1 / (1 + 6 w^-alpha_n), w = r / (rs_n R0) + beta R0.
@@ -735,9 +738,11 @@ KANGD3_FN void pair_term(const View<R> &v, const R *q, R c6, R r2, R &x1, R &res
         const R r6_rc = r2_rc * r2_rc * r2_rc;
         const R r8_rc = r6_rc * r2_rc;
         const R s8r42 = q[2];
+        const R t6d6 = (damp6 == static_cast<R>(0)) ? static_cast<R>(0) : (t6 * damp6);
+        const R t8d8 = (damp8 == static_cast<R>(0)) ? static_cast<R>(0) : (t8 * damp8);
         x1 = static_cast<R>(6.0) * c6 * r8_rc *
-             (s6 * damp6 * (static_cast<R>(14.0) * k6 * t6 * damp6 - one) +
-              r2_rc * s8r42 * damp8 * (static_cast<R>(48.0) * k8 * t8 * damp8 - static_cast<R>(4.0)));
+             (s6 * damp6 * (static_cast<R>(14.0) * k6 * t6d6 - one) +
+              r2_rc * s8r42 * damp8 * (static_cast<R>(48.0) * k8 * t8d8 - static_cast<R>(4.0)));
         rest = r6_rc * (s6 * damp6 + static_cast<R>(3.0) * r2_rc * s8r42 * damp8);
     } else if (OPT & VDW_OPT_FAST) {
         // same formulas as below written in powers of r^2: no sqrt, one division
