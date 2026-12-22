@@ -12,7 +12,7 @@
 <p align="center">
   <a href="https://doi.org/10.5281/zenodo.24855088"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.24855088.svg" alt="DOI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--2.0-1E7A56.svg" alt="GPL-2.0 License"></a>
-  <img src="https://img.shields.io/badge/Version-0.1.2-356996.svg" alt="Version 0.1.2">
+  <img src="https://img.shields.io/badge/Version-0.1.3-356996.svg" alt="Version 0.1.3">
   <img src="https://img.shields.io/badge/CUDA-11.8%2B%20%7C%2012.8-2B8C9E.svg" alt="CUDA 11.8+ | 12.8">
   <img src="https://img.shields.io/badge/Interfaces-LAMMPS%20%7C%20Python%20%7C%20ASE%20%7C%20C-356996.svg" alt="LAMMPS | Python | ASE | C">
 </p>
@@ -221,7 +221,7 @@ All `v0.1.2` benchmarks ([contrib/bench_v010/](contrib/bench_v010/), raw tables 
 
 ## Citation
 
-See [CITATION.cff](CITATION.cff). Zenodo concept DOI (resolves to latest release `v0.1.2`): https://doi.org/10.5281/zenodo.24855088 (initial `v0.1.0`: https://doi.org/10.5281/zenodo.24855089). Please also cite the DFT-D3 papers:
+See [CITATION.cff](CITATION.cff). Zenodo concept DOI (resolves to latest release `v0.1.3`): https://doi.org/10.5281/zenodo.24855088 (initial `v0.1.0`: https://doi.org/10.5281/zenodo.24855089). Please also cite the DFT-D3 papers:
 S. Grimme, J. Antony, S. Ehrlich, H. Krieg, *J. Chem. Phys.* **132**, 154104 (2010);
 S. Grimme, S. Ehrlich, L. Goerigk, *J. Comput. Chem.* **32**, 1456 (2011).
 
