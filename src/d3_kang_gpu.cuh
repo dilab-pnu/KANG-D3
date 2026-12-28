@@ -136,9 +136,9 @@ struct HostBuf {
    65536 / (128 x blocks) per thread (8 blocks: 64 registers with energy and virial, 10 blocks: 51 registers for
    forces only) raises the occupancy and was measured faster on the RTX 4090 than the compiler's choice (80 and 56
    registers); the results are bitwise the same. Double precision keeps the compiler's choice. */
-template <typename R, int OPT>
+template <typename R, int OPT, int CAP = 1>
 struct VdwMinBlocks {
-    static constexpr int value = std::is_same<R, float>::value ? ((OPT & kangd3::VDW_OPT_NOEV) ? 10 : 8) : 1;
+    static constexpr int value = (std::is_same<R, float>::value && CAP) ? ((OPT & kangd3::VDW_OPT_NOEV) ? 10 : 8) : 1;
 };
 
 // arrays whose element type follows the chosen precision
@@ -182,8 +182,8 @@ __global__ void kangd3_kernel_weights(kangd3::View<R> v) {
     if (i < v.n) kangd3::atom_weights(v, i);
 }
 
-template <typename R, int OPT>
-__global__ void __launch_bounds__(128, (kangd3::VdwMinBlocks<R, OPT>::value)) kangd3_kernel_vdw(kangd3::View<R> v) {
+template <typename R, int OPT, int CAP = 1>
+__global__ void __launch_bounds__(128, (kangd3::VdwMinBlocks<R, OPT, CAP>::value)) kangd3_kernel_vdw(kangd3::View<R> v) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < v.n) kangd3::atom_vdw<OPT>(v, i);
 }
@@ -290,8 +290,8 @@ __global__ void __launch_bounds__(B) kangd3_kernel_cn_warp(kangd3::View<R> v, in
     }
 }
 
-template <typename R, int B, int OPT>
-__global__ void __launch_bounds__(B, (kangd3::VdwMinBlocks<R, OPT>::value)) kangd3_kernel_vdw_warp(kangd3::View<R> v, int tpa) {
+template <typename R, int B, int OPT, int CAP = 1>
+__global__ void __launch_bounds__(B, (kangd3::VdwMinBlocks<R, OPT, CAP>::value)) kangd3_kernel_vdw_warp(kangd3::View<R> v, int tpa) {
     constexpr int NACC = (OPT & kangd3::VDW_OPT_NOEV) ? kangd3::VDW_NACC_NOEV : kangd3::VDW_NACC;
     const int lane = threadIdx.x & (tpa - 1);
     const int i = blockIdx.x * (B / tpa) + threadIdx.x / tpa;
@@ -437,6 +437,7 @@ class Engine {
         cand_ms.clear();
         wcur = 0;
         wtuning = false;
+        w_skip_finest = false;
         tune_force = false;
         tune_adopt = false;
         for (int j = 0; j < KANGD3_NW; j++) {
@@ -449,21 +450,28 @@ class Engine {
         pt_left = 0;
         pt_ms[0] = pt_ms[1] = 0.0f;
         prune_choice = 1;
+        mb_left = 0;
+        mb_ms[0] = mb_ms[1] = 0.0f;
+        vdw_cap_choice = 1;
         mon_calls = 0;
         mon_ema = 0.0f;
         mon_ref = 0.0f;
         tune_ev = -1;
         ev_mismatch_streak = 0;
         warm_ev_cnt[0] = warm_ev_cnt[1] = 0;
+        grid.reset_nonperiodic_cache();
     }
     void invalidate_device() {
         sf.types_uploaded = sd.types_uploaded = false;
         sf.dev_offsets_gen = sd.dev_offsets_gen = -1;
         dev_offk_gen = -1;
+        type_map_uploaded = false;
     }
     bool tuning() const { return tuning_now(); }
     double tuned_cell_width_ang() const { return current_width() * AU_TO_ANG; }
     int tuned_prune() const { return prune_now(); }
+    int tuned_vdw_cap() const { return vdw_cap_now(); }
+    long offsets_gen() const { return grid.offsets_gen; }
     std::string tune_log;         // kernel auto: candidates and their times
 
     // ---- timing (seconds): host build, upload, 4 passes, download ----
@@ -488,12 +496,35 @@ class Engine {
         return dmp_set;
     }
 
-    // atomic number of each atom type (type index = position in Z)
+    // atomic number of each atom type (type index = position in Z); duplicate elements share one internal slot
     void set_elements(const std::vector<int> &Z) {
-        load_type_pars(Z, tp);
+        if (Z.empty()) throw std::runtime_error("no elements given");
+        if (Z.size() > static_cast<size_t>(INT_MAX)) throw std::runtime_error("too many element types");
+        std::vector<int> unique_Z;
+        std::vector<int> tmap(Z.size(), 0);
+        for (size_t i = 0; i < Z.size(); i++) {
+            const int z = Z[i];
+            if (z < 1 || z > MAX_ELEM)
+                throw std::runtime_error("atomic number " + std::to_string(z) + " not supported (1-94)");
+            int idx = -1;
+            for (size_t u = 0; u < unique_Z.size(); u++) {
+                if (unique_Z[u] == z) { idx = static_cast<int>(u); break; }
+            }
+            if (idx < 0) {
+                idx = static_cast<int>(unique_Z.size());
+                unique_Z.push_back(z);
+            }
+            tmap[i] = idx;
+        }
+        const int prev_unique = tp.nt;
+        load_type_pars(unique_Z, tp);
+        nt_user = static_cast<int>(Z.size());
+        type_map = std::move(tmap);
         types_ready = true;
         sf.host_types_ready = sd.host_types_ready = false;
         sf.types_uploaded = sd.types_uploaded = false;
+        type_map_uploaded = false;
+        if (prev_unique > 0 && prev_unique != tp.nt) reset_tuning();
     }
     bool ready() const { return types_ready && dmp_set; }
 
@@ -515,10 +546,10 @@ class Engine {
         cuda_check(cudaDeviceGetAttribute(&per_sm, cudaDevAttrMaxThreadsPerMultiProcessor, dev),
                    "cudaDeviceGetAttribute", on_error);
         if (use_fp64)
-            cuda_check(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&nblk, kangd3_kernel_vdw_warp<double, KANGD3_BLOCK, 0>,
+            cuda_check(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&nblk, kangd3_kernel_vdw_warp<double, KANGD3_BLOCK, 0, 1>,
                                                                      KANGD3_BLOCK, 0), "cudaOccupancy", on_error);
         else
-            cuda_check(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&nblk, kangd3_kernel_vdw_warp<float, KANGD3_BLOCK, 0>,
+            cuda_check(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&nblk, kangd3_kernel_vdw_warp<float, KANGD3_BLOCK, 0, 1>,
                                                                      KANGD3_BLOCK, 0), "cudaOccupancy", on_error);
         const int resident = (nblk > 0) ? std::min(per_sm, nblk * KANGD3_BLOCK) : per_sm;
         gpu_sms = std::max(sms, 1);
@@ -560,6 +591,9 @@ class Engine {
                 warm_calls_left = WARM_MAX_CALLS;
                 pt_left = 0;
                 prune_choice = 1;
+                mb_left = 0;
+                mb_ms[0] = mb_ms[1] = 0.0f;
+                vdw_cap_choice = 1;
                 mon_calls = 0;
                 tune_ev = -1;
                 ev_mismatch_streak = 0;
@@ -567,6 +601,8 @@ class Engine {
             }
             if (!tune_force && width_tunable()) {      // new system: time all cell widths again
                 wtuning = true;
+                wcur = 0;
+                w_skip_finest = false;
                 for (int j = 0; j < KANGD3_NW; j++) w_ms[j] = W_UNSET;
             }
             tune_force = false;
@@ -600,7 +636,8 @@ class Engine {
         if (warm_left > 0) return cand[cand.size() / 2];
         return cand[trial / TUNE_REP];
     }
-    int ntypes() const { return tp.nt; }
+    int ntypes() const { return nt_user; }
+    int nunique_elements() const { return tp.nt; }
 
     /* x: positions [3n] in Angstrom, type0: 0-based types [n], lat: lattice rows a, b, c in
        Angstrom, origin: box origin in Angstrom, periodic: flags per lattice direction */
@@ -629,6 +666,7 @@ class Engine {
         dev_offk_gen = -1;
         f_host.release(); ev_host.release();
         cxyz.release(); cell_start.release(); offk_cn.release(); offk_vdw.release(); mxc.release(); atm_maxcnt.release();
+        d_type_map.release(); type_map_uploaded = false;
         c6ref.release(); cnref.release(); f.release(); ev.release();
         sf.release(); sd.release();
         if (ev0) cudaEventDestroy(ev0);
@@ -652,24 +690,27 @@ class Engine {
     cudaEvent_t ev0 = nullptr, ev1 = nullptr;
 
     // cell width measurement (outer loop around the threads-per-atom measurement)
-    static constexpr int KANGD3_NW = 3;
+    // base grid {0.5, 0.4, 0.25}; conditional monotonic extension to 0.20 when 0.25 beats {0.5, 0.4} by >= 2% (!atm)
+    static constexpr int KANGD3_NW_BASE = 3;
+    static constexpr int KANGD3_NW = 4;
     static constexpr float W_UNSET = 1.0e30f;
-    static constexpr double wfac[KANGD3_NW] = {0.5, 0.4, 0.25};     // x wbase(); the first one is the fallback
+    static constexpr double wfac[KANGD3_NW] = {0.5, 0.4, 0.25, 0.20};     // x wbase(); the first one is the fallback
     /* base of the cell width: the CN cutoff, but at least WREF x the dispersion cutoff, so that a short CN cutoff
        does not shrink the cells of the dispersion pass (WREF keeps the widths of the default cutoffs unchanged) */
     static constexpr double WREF = 21.1670904 / 50.2021628;
-    double wbase() const { return std::max(std::sqrt(cnthr), WREF * std::sqrt(rthr)); }
     int wcur = 0;                 // candidate in use
     bool wtuning = false;         // candidates are being timed
+    bool w_skip_finest = false;   // true when wfac = 0.20 conditional expansion is skipped
     bool tune_force = false;      // start a threads-per-atom measurement for candidate wcur
     bool tune_adopt = false;      // measurement finished: take tuned_tpa as it is
-    float w_ms[KANGD3_NW] = {W_UNSET, W_UNSET, W_UNSET};
-    int w_tpa[KANGD3_NW] = {0, 0, 0};
-    int w_nc[KANGD3_NW][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
+    float w_ms[KANGD3_NW] = {W_UNSET, W_UNSET, W_UNSET, W_UNSET};
+    int w_tpa[KANGD3_NW] = {0, 0, 0, 0};
+    int w_nc[KANGD3_NW][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
 
-    /* kernel auto is still timing candidates (threads per atom, cell width, or pruning) */
+    double wbase() const { return std::max(std::sqrt(cnthr), WREF * std::sqrt(rthr)); }
+    /* kernel auto is still timing candidates (threads per atom, cell width, pruning, or VdwMinBlocks cap) */
     bool tuning_now() const {
-        return use_gpu && kernel_mode == 2 && tpa_fixed == 0 && (tuned_tpa == 0 || pt_left > 0 || wtuning);
+        return use_gpu && kernel_mode == 2 && tpa_fixed == 0 && (tuned_tpa == 0 || pt_left > 0 || mb_left > 0 || wtuning);
     }
     bool width_tunable() const {
         return cell_tune && use_gpu && cell_width_bohr <= 0.0 && kernel_mode == 2 && tpa_fixed == 0;
@@ -680,7 +721,7 @@ class Engine {
     /* candidate wcur is done: go to the next one that has no time yet, or keep the fastest */
     void advance_width() {
         int next = -1;
-        for (int j = 0; j < KANGD3_NW && next < 0; j++)
+        for (int j = 0; j < KANGD3_NW_BASE && next < 0; j++)
             if (w_ms[j] >= W_UNSET) next = j;
         if (next >= 0) {
             wcur = next;
@@ -688,14 +729,28 @@ class Engine {
             tune_force = true;
             return;
         }
+        if (w_ms[KANGD3_NW_BASE] >= W_UNSET && !w_skip_finest) {
+            const float best_coarse = std::min(w_ms[0], w_ms[1]);
+            if (!atm && w_ms[2] < 0.98f * best_coarse) {
+                wcur = KANGD3_NW_BASE;
+                tuned_tpa = 0;
+                tune_force = true;
+                return;
+            }
+            w_skip_finest = true;
+        }
         int best = 0;
         for (int j = 1; j < KANGD3_NW; j++)
-            if (w_ms[j] < w_ms[best]) best = j;
+            if (w_ms[j] < W_UNSET && w_ms[j] < w_ms[best]) best = j;
         tune_log = "kernel auto, " + std::to_string(tune_n) + " atoms: ";
-        for (int j = 0; j < KANGD3_NW; j++)
+        bool first_entry = true;
+        for (int j = 0; j < KANGD3_NW; j++) {
+            if (w_ms[j] >= W_UNSET) continue;
+            if (!first_entry) tune_log += ", ";
+            first_entry = false;
             tune_log += "cell " + std::to_string(wfac[j] * wbase() * AU_TO_ANG).substr(0, 5) + " A " +
-                        std::to_string(w_ms[j]).substr(0, 6) + " ms (" + std::to_string(w_tpa[j]) + " thr/atom)" +
-                        (j + 1 < KANGD3_NW ? ", " : "");
+                        std::to_string(w_ms[j]).substr(0, 6) + " ms (" + std::to_string(w_tpa[j]) + " thr/atom)";
+        }
         wcur = best;
         tuned_tpa = w_tpa[best];
         tune_log += " -> cell " + std::to_string(wfac[best] * wbase() * AU_TO_ANG).substr(0, 5) + " A, " +
@@ -732,8 +787,26 @@ class Engine {
     int pt_left = 0;              // calls left: first TUNE_REP with prune off, then TUNE_REP with it on
     float pt_ms[2] = {0.0f, 0.0f};
     int prune_choice = 1;
+    // VdwMinBlocks cap trial (B1): compare CAP = 0 (compiler choice, 1) vs CAP = 1 (8/10 blocks/SM) for fp32, tpa <= 32
+    int mb_left = 0;
+    float mb_ms[2] = {0.0f, 0.0f};
+    int vdw_cap_choice = 1;
+    void start_mb_trial() {
+        if (!use_gpu || use_fp64 || atm || kernel_mode != 2 || tpa_fixed != 0 || tuned_tpa <= 0 || tuned_tpa > 32)
+            return;
+        mb_left = 2 * TUNE_REP;
+        mb_ms[0] = mb_ms[1] = 0.0f;
+    }
+    int vdw_cap_now() const {
+        if (use_fp64 || kernel_mode != 2 || tpa_fixed != 0) return 1;
+        if (mb_left > 0) return (mb_left > TUNE_REP) ? 0 : 1;
+        return vdw_cap_choice;
+    }
     void start_prune_trial() {
-        if (prune != 2) return;
+        if (prune != 2) {
+            start_mb_trial();
+            return;
+        }
         pt_left = 2 * TUNE_REP;
         pt_ms[0] = pt_ms[1] = 0.0f;
     }
@@ -781,6 +854,23 @@ class Engine {
                 prune_choice = (pt_ms[0] < 0.98f * pt_ms[1]) ? 0 : 1;
                 tune_log += "; prune off " + std::to_string(pt_ms[0]).substr(0, 6) + " ms, on " +
                             std::to_string(pt_ms[1]).substr(0, 6) + " ms -> " + (prune_choice ? "on" : "off");
+                start_mb_trial();
+            }
+            return;
+        }
+        if (tuned_tpa > 0 && mb_left > 0) {
+            if (tune_ev < 0) tune_ev = cur_ev;
+            if (cur_ev != tune_ev) {
+                if (++ev_mismatch_streak >= 8) reset_tuning();
+                return;
+            }
+            ev_mismatch_streak = 0;
+            const int cap = (mb_left > TUNE_REP) ? 0 : 1;
+            if ((mb_left - 1) % TUNE_REP != TUNE_REP - 1) mb_ms[cap] += ms / (TUNE_REP - 1);
+            if (--mb_left == 0) {
+                vdw_cap_choice = (mb_ms[0] < 0.98f * mb_ms[1]) ? 0 : 1;
+                tune_log += "; vdw_cap off " + std::to_string(mb_ms[0]).substr(0, 6) + " ms, on " +
+                            std::to_string(mb_ms[1]).substr(0, 6) + " ms -> " + (vdw_cap_choice ? "on" : "off");
             }
             return;
         }
@@ -857,10 +947,13 @@ class Engine {
     }
 
     TypePars tp;
+    int nt_user = 0;
+    std::vector<int> type_map;
+    bool type_map_uploaded = false;
     CellGrid grid;
     bool types_ready = false;
 
-    DevBuf<int> cxyz, cell_start, offk_cn, offk_vdw, mxc;
+    DevBuf<int> cxyz, cell_start, offk_cn, offk_vdw, mxc, d_type_map;
     DevBuf<unsigned long long> atm_maxcnt;
     DevBuf<double> c6ref, cnref, f, ev;
     DevState<float> sf;
@@ -886,7 +979,7 @@ class Engine {
         if (!width_tunable()) { wcur = 0; wtuning = false; tune_adopt = false; }
         else if (tune_n > 0 && !tune_adopt && std::abs(n - tune_n) > tune_n / 10) reset_tuning();
         do {
-            grid.build(n, x, type0, lat, origin, periodic, rthr, cnthr, current_width());
+            grid.build(n, x, type0, lat, origin, periodic, rthr, cnthr, current_width(), type_map.data(), nt_user);
         } while (width_duplicate());
         if (use_gpu) {
             st.pos_pin.resize(static_cast<size_t>(grid.n), true, e);
@@ -938,7 +1031,7 @@ class Engine {
 
         tpa_used = use_gpu ? choose_tpa(n, v.noff_vdw) : 1;
         const bool autok = use_gpu && kernel_mode == 2 && tpa_fixed == 0;
-        const bool measuring = autok && (tuned_tpa == 0 || pt_left > 0);
+        const bool measuring = autok && (tuned_tpa == 0 || pt_left > 0 || mb_left > 0);
         // compile-time variant of pass 3 (the fast pair term exists for BJ damping only; keep r^14 below fp32 overflow)
         const bool allow_fast = fast_math && dmp.type == DAMP_BJ && (std::is_same<R, double>::value || rthr <= 2.5e5);
         const int vdw_opt = (allow_fast ? VDW_OPT_FAST : 0) | (prune_now() ? VDW_OPT_PRUNE : 0) |
@@ -1020,6 +1113,10 @@ class Engine {
             cnref.upload(tp.cnref, e);
             st.types_uploaded = true;
         }
+        if (!type_map_uploaded) {
+            d_type_map.upload(type_map, e);
+            type_map_uploaded = true;
+        }
         st.pos.upload(st.pos_pin.data(), st.pos_pin.size(), e);
         if (st.dev_offsets_gen != grid.offsets_gen) {     // fixed box: sent once
             st.offd_cn.upload(st.host.offd_cn, e);
@@ -1087,8 +1184,21 @@ class Engine {
 #define KANGD3_LAUNCH_VDW(O)                                                                              \
     if (big) kangd3_kernel_vdw_group<R, KANGD3_BLOCK_BIG, O><<<gblocks, KANGD3_BLOCK_BIG>>>(v, tpa_used);     \
     else if (tpa_used > 32) kangd3_kernel_vdw_group<R, KANGD3_BLOCK, O><<<gblocks, KANGD3_BLOCK>>>(v, tpa_used);     \
-    else if (tpa_used > 1) kangd3_kernel_vdw_warp<R, KANGD3_BLOCK, O><<<gblocks, KANGD3_BLOCK>>>(v, tpa_used);   \
-    else kangd3_kernel_vdw<R, O><<<blocks, threads>>>(v)
+    else if (tpa_used > 1) {                                                                              \
+        if constexpr (std::is_same<R, float>::value) {                                                    \
+            if (vdw_cap_now()) kangd3_kernel_vdw_warp<R, KANGD3_BLOCK, O, 1><<<gblocks, KANGD3_BLOCK>>>(v, tpa_used); \
+            else kangd3_kernel_vdw_warp<R, KANGD3_BLOCK, O, 0><<<gblocks, KANGD3_BLOCK>>>(v, tpa_used);   \
+        } else {                                                                                          \
+            kangd3_kernel_vdw_warp<R, KANGD3_BLOCK, O, 0><<<gblocks, KANGD3_BLOCK>>>(v, tpa_used);        \
+        }                                                                                                 \
+    } else {                                                                                              \
+        if constexpr (std::is_same<R, float>::value) {                                                    \
+            if (vdw_cap_now()) kangd3_kernel_vdw<R, O, 1><<<blocks, threads>>>(v);                        \
+            else kangd3_kernel_vdw<R, O, 0><<<blocks, threads>>>(v);                                      \
+        } else {                                                                                          \
+            kangd3_kernel_vdw<R, O, 0><<<blocks, threads>>>(v);                                           \
+        }                                                                                                 \
+    }
         switch (vdw_opt) {
             case 1: KANGD3_LAUNCH_VDW(1); break;
             case 2: KANGD3_LAUNCH_VDW(2); break;

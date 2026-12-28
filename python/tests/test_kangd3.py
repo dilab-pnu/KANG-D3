@@ -442,6 +442,126 @@ def run_suite(device="gpu"):
         r_b3_ev = d_b3.compute(n_if, p_if, c_if, pbc_if, energy=True)
         report("B3 post-tune forces match fp64", np.abs(r_b3_ev["forces"] - ref_b3["forces"]).max(), 1e-5)
 
+    # B5: duplicate element types must deduplicate internally and match unique-type output bit-identically
+    print(f"B5 element deduplication ({device})")
+    b5_pos = np.array([
+        [0.0, 0.0, 0.0],
+        [1.4, 0.0, 0.0],
+        [1.4, 1.1, 0.0],
+        [0.0, 1.4, 0.2],
+        [-0.8, 1.8, 0.3],
+        [2.8, 0.2, 0.4],
+        [3.9, 1.2, 0.1],
+        [2.6, 1.7, -0.5],
+    ], dtype=np.float64)
+    b5_cell = np.diag([25.0, 25.0, 25.0]).astype(np.float64)
+    b5_orig = np.zeros(3, dtype=np.float64)
+    b5_pbc = np.array([1, 1, 1], dtype=np.int32)
+    b5_dup_z = np.array([6, 6, 1, 8, 1], dtype=np.int32)
+    b5_dup_t = np.array([0, 1, 2, 3, 4, 1, 0, 4], dtype=np.int32)
+    b5_uniq_z = np.array([6, 1, 8], dtype=np.int32)
+    b5_uniq_t = np.array([0, 0, 1, 2, 1, 0, 0, 1], dtype=np.int32)
+    for prec, use_atm in (("fp64", False), ("fp32", False), ("fp64", True)):
+        d_dup = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision=prec, kernel="thread", atm=use_atm, rcut3=10.0 if use_atm else None, device=device)
+        d_uniq = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision=prec, kernel="thread", atm=use_atm, rcut3=10.0 if use_atm else None, device=device)
+        assert d_dup._lib.kangd3_set_elements(d_dup._h, len(b5_dup_z), b5_dup_z) == 0
+        assert d_uniq._lib.kangd3_set_elements(d_uniq._h, len(b5_uniq_z), b5_uniq_z) == 0
+        if prec == "fp64" and not use_atm:
+            report("B5 unique_elements == 3 for 5 dup types", 0.0 if d_dup.unique_elements == 3 else 1.0, 0.5)
+        e_d, e_u = ctypes.c_double(0.0), ctypes.c_double(0.0)
+        f_d, f_u = np.zeros_like(b5_pos), np.zeros_like(b5_pos)
+        w_d, w_u = np.zeros(6, dtype=np.float64), np.zeros(6, dtype=np.float64)
+        assert d_dup._lib.kangd3_compute(d_dup._h, len(b5_pos), b5_pos, b5_dup_t, b5_cell, b5_orig, b5_pbc, ctypes.byref(e_d), f_d, w_d, None) == 0
+        assert d_uniq._lib.kangd3_compute(d_uniq._h, len(b5_pos), b5_pos, b5_uniq_t, b5_cell, b5_orig, b5_pbc, ctypes.byref(e_u), f_u, w_u, None) == 0
+        tag = f"{prec}{'_atm' if use_atm else ''}"
+        report(f"B5 dedup {tag} energy bitwise match", abs(e_d.value - e_u.value), 1e-300)
+        report(f"B5 dedup {tag} forces bitwise match", float(np.abs(f_d - f_u).max()), 1e-300)
+        report(f"B5 dedup {tag} virial bitwise match", float(np.abs(w_d - w_u).max()), 1e-300)
+        if prec == "fp64" and not use_atm:
+            bad_t = b5_dup_t.copy()
+            bad_t[0] = 5
+            rc_oob = d_dup._lib.kangd3_compute(d_dup._h, len(b5_pos), b5_pos, bad_t, b5_cell, b5_orig, b5_pbc, ctypes.byref(e_d), f_d, w_d, None)
+            report("B5 rejects user type == nt_user (5)", 0.0 if rc_oob != 0 else 1.0, 0.5)
+
+    # B6: non-periodic vacuum quantization keeps offsets_gen constant under small displacements and rebuilds on large jump
+    print(f"B6 non-periodic box cache ({device})")
+    rng_b6 = np.random.default_rng(42)
+    b6_base_pos = rng_b6.uniform(0.0, 18.0, size=(12, 3))
+    b6_base_pos += np.arange(12)[:, None] * 0.25  # keep atoms well separated
+    b6_nums = np.array([6, 6, 6, 6, 1, 1, 1, 1, 8, 8, 8, 8], dtype=np.int32)
+    b6_vac_cell = np.diag([200.0, 200.0, 200.0]).astype(np.float64)
+    b6_ref_cell = np.diag([400.0, 400.0, 400.0]).astype(np.float64)
+    d_b6 = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", kernel="thread", device=device)
+    d_b6_ref = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", kernel="thread", device=device)
+    r_b6_0 = d_b6.compute(b6_nums, b6_base_pos, b6_vac_cell, [False, False, False])
+    r_b6_0_ref = d_b6_ref.compute(b6_nums, b6_base_pos, b6_ref_cell, [True, True, True])
+    gen_b6_0 = d_b6.offsets_gen
+    report("B6 initial vacuum box matches 400 A ref |dE|", abs(r_b6_0["energy"] - r_b6_0_ref["energy"]), 1e-12)
+    report("B6 initial vacuum box matches 400 A ref |dF|", float(np.abs(r_b6_0["forces"] - r_b6_0_ref["forces"]).max()), 1e-12)
+    b6_cur = b6_base_pos.copy()
+    for _ in range(30):
+        b6_cur = b6_base_pos + rng_b6.uniform(-0.1, 0.1, size=b6_base_pos.shape)
+        r_b6_step = d_b6.compute(b6_nums, b6_cur, b6_vac_cell, [False, False, False])
+    gen_b6_30 = d_b6.offsets_gen
+    r_b6_30_ref = d_b6_ref.compute(b6_nums, b6_cur, b6_ref_cell, [True, True, True])
+    report("B6 offsets_gen unchanged over 30 small steps", 0.0 if (gen_b6_0 == 1 and gen_b6_30 == gen_b6_0) else 1.0, 0.5)
+    report("B6 step 29 matches 400 A ref |dE|", abs(r_b6_step["energy"] - r_b6_30_ref["energy"]), 1e-12)
+    report("B6 step 29 matches 400 A ref |dF|", float(np.abs(r_b6_step["forces"] - r_b6_30_ref["forces"]).max()), 1e-12)
+    b6_jump = b6_cur.copy()
+    b6_jump[0, 0] = b6_cur[:, 0].max() + 20.0
+    r_b6_jump = d_b6.compute(b6_nums, b6_jump, b6_vac_cell, [False, False, False])
+    r_b6_jump_ref = d_b6_ref.compute(b6_nums, b6_jump, b6_ref_cell, [True, True, True])
+    report("B6 offsets_gen increments on large jump", 0.0 if d_b6.offsets_gen > gen_b6_30 else 1.0, 0.5)
+    report("B6 jump matches 400 A ref |dE|", abs(r_b6_jump["energy"] - r_b6_jump_ref["energy"]), 1e-12)
+    report("B6 jump matches 400 A ref |dF|", float(np.abs(r_b6_jump["forces"] - r_b6_jump_ref["forces"]).max()), 1e-12)
+    # Triclinic mixed-periodicity non-periodic stability
+    b6_tri_lat = np.array([[20.0, 0.0, 0.0], [10.0, 20.0, 0.0], [0.0, 0.0, 200.0]], dtype=np.float64)
+    b6_tri_pos = np.array([[2.0, 2.0, 10.0], [4.0, 5.0, 12.0], [8.0, 7.0, 14.5], [12.0, 11.0, 17.0]], dtype=np.float64)
+    b6_tri_nums = np.array([13, 13, 6, 8], dtype=np.int32)
+    d_b6_tri = D3("bj", "pbe", cutoff=25.0, cn_cutoff=15.0, precision="fp64", kernel="thread", device=device)
+    d_b6_tri.compute(b6_tri_nums, b6_tri_pos, b6_tri_lat, [True, False, False])
+    gen_tri_0 = d_b6_tri.offsets_gen
+    for _ in range(10):
+        b6_tri_step = b6_tri_pos + rng_b6.uniform(-0.05, 0.05, size=b6_tri_pos.shape)
+        r_b6_tri = d_b6_tri.compute(b6_tri_nums, b6_tri_step, b6_tri_lat, [True, False, False])
+    report("B6 triclinic offsets_gen stable over 10 steps", 0.0 if d_b6_tri.offsets_gen == gen_tri_0 else 1.0, 0.5)
+    b6_tri_ref_lat = b6_tri_lat.copy()
+    b6_tri_ref_lat[1] *= 10.0
+    b6_tri_ref_lat[2] *= 2.0
+    r_b6_tri_ref = D3("bj", "pbe", cutoff=25.0, cn_cutoff=15.0, precision="fp64", kernel="thread", device=device).compute(b6_tri_nums, b6_tri_step, b6_tri_ref_lat, [True, True, True])
+    report("B6 triclinic step 10 matches ref |dF|", float(np.abs(r_b6_tri["forces"] - r_b6_tri_ref["forces"]).max()), 1e-12)
+
+    # B1 / B2: GPU autotuner VdwMinBlocks runtime cap & conditional wfac=0.20 expansion
+    if device == "gpu":
+        print("B1 / B2 GPU autotuner checks")
+        report("B1 fp32 auto vdw_cap in {0, 1}", 0.0 if d_tune.vdw_cap in (0, 1) else 1.0, 0.5)
+        # Tile interface_ppp 3x3x1 (~9,018 atoms) so RTX 4090 selects tpa <= 32 and actually runs the B1 mb_left trial
+        shifts_b1 = [ix * c_if[0] + iy * c_if[1] for ix in range(3) for iy in range(3)]
+        n_b1 = np.tile(n_if, len(shifts_b1))
+        p_b1 = np.concatenate([p_if + sh for sh in shifts_b1])
+        c_b1 = c_if * np.array([[3.0], [3.0], [1.0]])
+        d_b1_big = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp32", kernel="auto", prune=False, device="gpu")
+        for _ in range(300):
+            r_b1_big = d_b1_big.compute(n_b1, p_b1, c_b1, pbc_if)
+            if not d_b1_big.tuning:
+                break
+        r_b1_big_ref = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", kernel="block", device="gpu").compute(n_b1, p_b1, c_b1, pbc_if)
+        report("B1 large fp32 auto (prune=False) converges", 0.0 if not d_b1_big.tuning else 1.0, 0.5)
+        report("B1 large fp32 auto exercises tpa <= 32", 0.0 if (1 <= d_b1_big.threads_per_atom <= 32) else 1.0, 0.5)
+        report("B1 large fp32 auto vdw_cap in {0, 1}", 0.0 if d_b1_big.vdw_cap in (0, 1) else 1.0, 0.5)
+        report("B1 large fp32 auto matches fp64 |dF|", np.abs(r_b1_big["forces"] - r_b1_big_ref["forces"]).max(), 1e-5)
+        d_b2_64 = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", kernel="auto", device="gpu")
+        for _ in range(300):
+            r_b2_64 = d_b2_64.compute(n_if, p_if, c_if, pbc_if)
+            if not d_b2_64.tuning:
+                break
+        wbase_rc = max(rcn, (21.1670904 / 50.2021628) * rc)
+        report("B2 fp64 auto converges (<300 calls)", 0.0 if not d_b2_64.tuning else 1.0, 0.5)
+        report("B2 fp64 auto keeps vdw_cap == 1", 0.0 if d_b2_64.vdw_cap == 1 else 1.0, 0.5)
+        report("B2 fp64 auto cell_width positive", 0.0 if d_b2_64.cell_width > 0.0 else 1.0, 0.5)
+        report("B2 ATM skips wfac=0.20 (>= 0.25*wbase)", 0.0 if d_atm_auto.cell_width >= 0.25 * wbase_rc - 1e-6 else 1.0, 0.5)
+        report("B2 fp64 auto matches thread |dF|", np.abs(r_b2_64["forces"] - ref_b3["forces"]).max(), 1e-10)
+
     # ASE KangD3Calculator check (when ASE is installed)
     if KangD3Calculator is not None:
         from ase import Atoms

@@ -188,6 +188,143 @@ inline bool set_damping(int damping, const std::string &functional, Damping &d) 
    Part 2: host-side cell list
    ====================================================================== */
 
+inline void compute_lattice_metric(const double lat[9], double inv_out[9], double h_out[3]) {
+    const double *a = lat, *b = lat + 3, *c = lat + 6;
+    auto cross3 = [](const double *u, const double *v, double *r) {
+        r[0] = u[1] * v[2] - u[2] * v[1];
+        r[1] = u[2] * v[0] - u[0] * v[2];
+        r[2] = u[0] * v[1] - u[1] * v[0];
+    };
+    auto norm3 = [](const double *u) { return std::sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]); };
+    double bc[3], ca[3], ab[3];
+    cross3(b, c, bc); cross3(c, a, ca); cross3(a, b, ab);
+    const double vol = a[0] * bc[0] + a[1] * bc[1] + a[2] * bc[2];
+    const double nbc = norm3(bc), nca = norm3(ca), nab = norm3(ab);
+    if (!std::isfinite(vol) || std::fabs(vol) <= 1.0e-12 || !(nbc > 0.0) || !(nca > 0.0) || !(nab > 0.0))
+        throw std::runtime_error("degenerate or non-finite lattice");
+    for (int k = 0; k < 3; k++) {
+        inv_out[k] = bc[k] / vol;
+        inv_out[3 + k] = ca[k] / vol;
+        inv_out[6 + k] = ab[k] / vol;
+    }
+    h_out[0] = std::fabs(vol) / nbc;
+    h_out[1] = std::fabs(vol) / nca;
+    h_out[2] = std::fabs(vol) / nab;
+}
+
+inline void cell_xrel_bounds(const double cellvec[9], double blo[3], double bhi[3]) {
+    constexpr double slack = 1.0e-6;
+    for (int c = 0; c < 3; c++) {
+        double lo = 0.0, hi = 0.0;
+        for (int d = 0; d < 3; d++) {
+            const double v = cellvec[3 * d + c];
+            if (v < 0.0) lo += v;
+            else hi += v;
+        }
+        blo[c] = lo - slack;
+        bhi[c] = hi + slack;
+    }
+}
+
+struct NonPeriodicCache {
+    bool valid = false;
+    int periodic[3] = {1, 1, 1};
+    double cell_width = 0.0;
+    double e[9] = {0};      // unit lattice directions per non-periodic axis
+    double e_inv[9] = {0};  // dual basis vectors inv_in[d] * ||lat_in[d]||
+    double qlo[3] = {0, 0, 0};
+    int nc[3] = {0, 0, 0};
+};
+
+inline void quantize_nonperiodic_box(const double lat_in[9], const double orig_in[3], const int periodic[3],
+                                     double cell_width, const double fmin[3], const double fmax[3],
+                                     NonPeriodicCache &cache, double lat_out[9], double orig_out[3],
+                                     int nc_np_out[3]) {
+    for (int k = 0; k < 9; k++) lat_out[k] = lat_in[k];
+    for (int d = 0; d < 3; d++) { orig_out[d] = orig_in[d]; nc_np_out[d] = 0; }
+    if (periodic[0] && periodic[1] && periodic[2]) return;
+
+    double inv_in[9], h_in[3];
+    compute_lattice_metric(lat_in, inv_in, h_in);
+
+    double e_cur[9] = {0}, e_inv_cur[9] = {0}, len_cur[3] = {0, 0, 0}, step_cur[3] = {0, 0, 0};
+    for (int d = 0; d < 3; d++) {
+        if (periodic[d]) continue;
+        const double *row = lat_in + 3 * d;
+        const double len_d = std::sqrt(row[0] * row[0] + row[1] * row[1] + row[2] * row[2]);
+        len_cur[d] = len_d;
+        const double h_unit = h_in[d] / len_d;
+        step_cur[d] = cell_width / h_unit;
+        for (int k = 0; k < 3; k++) {
+            e_cur[3 * d + k] = row[k] / len_d;
+            e_inv_cur[3 * d + k] = inv_in[3 * d + k] * len_d;
+        }
+    }
+
+    bool key_ok = cache.valid &&
+                  cache.periodic[0] == periodic[0] && cache.periodic[1] == periodic[1] && cache.periodic[2] == periodic[2] &&
+                  std::fabs(cache.cell_width - cell_width) <= 1.0e-12 * std::max(1.0, cell_width);
+    if (key_ok) {
+        for (int d = 0; d < 3 && key_ok; d++) {
+            if (periodic[d]) continue;
+            for (int k = 0; k < 3; k++) {
+                if (std::fabs(cache.e[3 * d + k] - e_cur[3 * d + k]) > 1.0e-12 ||
+                    std::fabs(cache.e_inv[3 * d + k] - e_inv_cur[3 * d + k]) > 1.0e-12 * std::max(1.0, std::fabs(e_inv_cur[3 * d + k]))) {
+                    key_ok = false;
+                    break;
+                }
+            }
+        }
+    }
+
+    for (int d = 0; d < 3; d++) {
+        if (periodic[d]) continue;
+        const double *ed = e_cur + 3 * d;
+        const double *einv = e_inv_cur + 3 * d;
+        const double len_d = len_cur[d];
+        const double step_d = step_cur[d];
+        const double q_orig = orig_in[0] * einv[0] + orig_in[1] * einv[1] + orig_in[2] * einv[2];
+        const double q_min = q_orig + fmin[d] * len_d;
+        const double q_max = q_orig + fmax[d] * len_d;
+        if (!std::isfinite(q_min) || !std::isfinite(q_max))
+            throw std::runtime_error("non-finite atom coordinate");
+        const double span = std::max(0.0, q_max - q_min);
+        const double pad = std::max(1.0 / AU_TO_ANG, 0.25 * step_d);
+        double nc_f = std::ceil((span + 2.0 * pad) / step_d);
+        if (!std::isfinite(nc_f) || nc_f < 1.0) nc_f = 1.0;
+        const int nc_req = static_cast<int>(std::min(nc_f, 1.0e9));
+
+        double qlo = 0.0;
+        int nc_use = nc_req;
+        const bool reuse_axis = key_ok && cache.nc[d] >= 1 &&
+                                q_min >= cache.qlo[d] + 1.0e-9 &&
+                                q_max <= cache.qlo[d] + static_cast<double>(cache.nc[d]) * step_d - 1.0e-9 &&
+                                cache.nc[d] <= nc_req + 2;
+        if (reuse_axis) {
+            qlo = cache.qlo[d];
+            nc_use = cache.nc[d];
+        } else {
+            const double mid = 0.5 * (q_min + q_max);
+            qlo = mid - 0.5 * (static_cast<double>(nc_use) * step_d);
+            cache.qlo[d] = qlo;
+            cache.nc[d] = nc_use;
+        }
+
+        const double d_shift = qlo - q_orig;
+        const double box_len = static_cast<double>(nc_use) * step_d;
+        for (int k = 0; k < 3; k++) {
+            orig_out[k] += d_shift * ed[k];
+            lat_out[3 * d + k] = box_len * ed[k];
+            cache.e[3 * d + k] = ed[k];
+            cache.e_inv[3 * d + k] = einv[k];
+        }
+        nc_np_out[d] = nc_use;
+    }
+    cache.valid = true;
+    cache.cell_width = cell_width;
+    for (int d = 0; d < 3; d++) cache.periodic[d] = periodic[d];
+}
+
 struct CellGrid {
     int n = 0;
     int nc[3] = {1, 1, 1};
@@ -208,6 +345,8 @@ struct CellGrid {
     bool reuse_offsets = true;
     long offsets_gen = 0;
     std::vector<double> offsets_key;
+    NonPeriodicCache np_cache;
+    void reset_nonperiodic_cache() { np_cache = NonPeriodicCache{}; }
 
     // scratch arrays of build(), kept between calls so that a step does not allocate
     std::vector<int> cid_, cxyz_u_, fill_;
@@ -224,7 +363,8 @@ struct CellGrid {
        rthr / cnthr: squared cutoffs in Bohr^2, cell_width: target cell width in Bohr */
     void build(int natoms, const double *x_ang, const int *type0,
                const double *lat_ang, const double *origin_ang, const int *periodic_in,
-               double rthr, double cnthr, double cell_width) {
+               double rthr, double cnthr, double cell_width,
+               const int *type_map = nullptr, int type_map_size = 0) {
         if (natoms < 0 || static_cast<long long>(natoms) * MAXC > INT_MAX)
             throw std::runtime_error("atom count out of range");
         if (!std::isfinite(rthr) || !std::isfinite(cnthr) || !(rthr > 0.0) || !(cnthr > 0.0) ||
@@ -243,31 +383,15 @@ struct CellGrid {
         }
 
         // inverse lattice (frac_d = (x - orig) . inv[d]) and perpendicular heights h[3]
-        auto compute_metric = [&](double inv_out[9], double h_out[3]) {
-            const double *a = lat, *b = lat + 3, *c = lat + 6;
-            double bc[3], ca[3], ab[3];
-            cross(b, c, bc); cross(c, a, ca); cross(a, b, ab);
-            const double vol = a[0] * bc[0] + a[1] * bc[1] + a[2] * bc[2];
-            const double nbc = norm(bc), nca = norm(ca), nab = norm(ab);
-            if (!std::isfinite(vol) || std::fabs(vol) <= 1.0e-12 || !(nbc > 0.0) || !(nca > 0.0) || !(nab > 0.0))
-                throw std::runtime_error("degenerate or non-finite lattice");
-            for (int k = 0; k < 3; k++) {
-                inv_out[k] = bc[k] / vol;
-                inv_out[3 + k] = ca[k] / vol;
-                inv_out[6 + k] = ab[k] / vol;
-            }
-            h_out[0] = std::fabs(vol) / nbc;
-            h_out[1] = std::fabs(vol) / nca;
-            h_out[2] = std::fabs(vol) / nab;
-        };
         double inv[9], h[3];
-        compute_metric(inv, h);
+        compute_lattice_metric(lat, inv, h);
 
+        int nc_np[3] = {0, 0, 0};
         if (n > 0 && (!periodic[0] || !periodic[1] || !periodic[2])) {
-            /* Non-periodic directions: build_offsets() relies on every atom having u[d] in [0, 1].
-               If any atom lies outside [0, 1] along a non-periodic axis, stretch that axis over
-               all atoms plus a 1 Angstrom margin (holds for LAMMPS, Python, and C API alike). */
-            double fmin[3] = {0.0, 0.0, 0.0}, fmax[3] = {1.0, 1.0, 1.0};
+            /* Non-periodic directions: shrink/quantize each non-periodic axis to an integer
+               multiple of cell_width with hysteresis padding so empty vacuum cells disappear
+               and offsets_key stays stable across MD steps. */
+            double fmin[3] = {1.0e300, 1.0e300, 1.0e300}, fmax[3] = {-1.0e300, -1.0e300, -1.0e300};
             for (int i = 0; i < n; i++) {
                 const size_t base = 3 * static_cast<size_t>(i);
                 const double rx = (x_ang[base] - origin_ang[0]) / AU_TO_ANG;
@@ -281,25 +405,20 @@ struct CellGrid {
                     if (s > fmax[d]) fmax[d] = s;
                 }
             }
-            bool stretched = false;
-            const double margin = 1.0 / AU_TO_ANG;
-            for (int d = 0; d < 3; d++) {
-                if (periodic[d] || (fmin[d] >= 0.0 && fmax[d] <= 1.0)) continue;
-                double *row = &lat[3 * d];
-                const double len = norm(row);
-                const double lo = fmin[d] - margin / len, hi = fmax[d] + margin / len;
-                for (int k = 0; k < 3; k++) {
-                    orig[k] += lo * row[k];
-                    row[k] *= (hi - lo);
-                }
-                stretched = true;
-            }
-            if (stretched) compute_metric(inv, h);
+            double lat_in[9], orig_in[3];
+            for (int k = 0; k < 9; k++) lat_in[k] = lat[k];
+            for (int d = 0; d < 3; d++) orig_in[d] = orig[d];
+            quantize_nonperiodic_box(lat_in, orig_in, periodic, cell_width, fmin, fmax, np_cache, lat, orig, nc_np);
+            compute_lattice_metric(lat, inv, h);
         }
 
         for (int d = 0; d < 3; d++) {
-            const double q = std::floor(h[d] / cell_width);
-            nc[d] = (q >= 1.0) ? static_cast<int>(std::min(q, 1.0e9)) : 1;
+            if (!periodic[d] && n > 0 && nc_np[d] > 0) {
+                nc[d] = nc_np[d];
+            } else {
+                const double q = std::floor(h[d] / cell_width);
+                nc[d] = (q >= 1.0) ? static_cast<int>(std::min(q, 1.0e9)) : 1;
+            }
         }
         while (static_cast<double>(nc[0]) * nc[1] * nc[2] > 16.0e6) {      // keep the cell table small
             int dmax = 0;
@@ -357,7 +476,13 @@ struct CellGrid {
         for (int i = 0; i < n; i++) {
             const int s = fill[cid[i]]++;
             order[s] = i;
-            type[s] = type0[i];
+            int mapped_t = type0[i];
+            if (type_map) {
+                if (mapped_t < 0 || mapped_t >= type_map_size)
+                    throw std::runtime_error("atom type out of range");
+                mapped_t = type_map[mapped_t];
+            }
+            type[s] = mapped_t;
             const size_t sb = 3 * static_cast<size_t>(s);
             const size_t ib = 3 * static_cast<size_t>(i);
             for (int k = 0; k < 3; k++) {

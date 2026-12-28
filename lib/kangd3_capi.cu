@@ -209,6 +209,12 @@ double kangd3_cell_width(const kangd3_calc *c) { return c ? c->eng.tuned_cell_wi
 
 int kangd3_prune(const kangd3_calc *c) { return c ? c->eng.tuned_prune() : 0; }
 
+int kangd3_vdw_cap(const kangd3_calc *c) { return c ? c->eng.tuned_vdw_cap() : 1; }
+
+int kangd3_unique_elements(const kangd3_calc *c) { return c ? c->eng.nunique_elements() : 0; }
+
+long kangd3_offsets_gen(const kangd3_calc *c) { return c ? c->eng.offsets_gen() : 0; }
+
 double kangd3_timing_atm(const kangd3_calc *c) { return c ? c->eng.t_atm : 0.0; }
 
 long kangd3_timing(const kangd3_calc *c, double *t7) {

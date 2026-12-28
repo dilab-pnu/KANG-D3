@@ -66,6 +66,15 @@ def _configure_lib(lib):
     if hasattr(lib, "kangd3_prune"):
         lib.kangd3_prune.argtypes = [P]
         lib.kangd3_prune.restype = ctypes.c_int
+    if hasattr(lib, "kangd3_vdw_cap"):
+        lib.kangd3_vdw_cap.argtypes = [P]
+        lib.kangd3_vdw_cap.restype = ctypes.c_int
+    if hasattr(lib, "kangd3_unique_elements"):
+        lib.kangd3_unique_elements.argtypes = [P]
+        lib.kangd3_unique_elements.restype = ctypes.c_int
+    if hasattr(lib, "kangd3_offsets_gen"):
+        lib.kangd3_offsets_gen.argtypes = [P]
+        lib.kangd3_offsets_gen.restype = ctypes.c_long
     lib.kangd3_timing.argtypes = [P, dp]
     lib.kangd3_timing.restype = ctypes.c_long
     if hasattr(lib, "kangd3_timing_atm"):
@@ -390,6 +399,21 @@ class D3:
     def prune(self):
         """Active cell-pruning state (0 off, 1 on)."""
         return int(self._lib.kangd3_prune(self._h)) if hasattr(self._lib, "kangd3_prune") else 1
+
+    @property
+    def vdw_cap(self):
+        """Active VdwMinBlocks occupancy-cap state for fp32 (0 off, 1 on)."""
+        return int(self._lib.kangd3_vdw_cap(self._h)) if hasattr(self._lib, "kangd3_vdw_cap") else 1
+
+    @property
+    def unique_elements(self):
+        """Number of deduplicated internal element slots."""
+        return int(self._lib.kangd3_unique_elements(self._h)) if hasattr(self._lib, "kangd3_unique_elements") else 0
+
+    @property
+    def offsets_gen(self):
+        """Monotonic counter incremented whenever neighbor cell offsets are rebuilt."""
+        return int(self._lib.kangd3_offsets_gen(self._h)) if hasattr(self._lib, "kangd3_offsets_gen") else 0
 
     def timing(self):
         """(ncalls, dict of accumulated seconds per stage), with timing=True (on GPU weights is fused into cn)."""
