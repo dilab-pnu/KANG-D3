@@ -63,6 +63,12 @@ class PairD3Kang : public Pair {
     std::vector<int> type0;   // 0-based atom types passed to the engine
 
     void allocate();
+    void compute_device_bridge(int n, const void *d_pos, int pos_stride_atom, int pos_stride_comp,
+                               bool pos_fp32, const int *d_types, void *d_forces,
+                               int force_stride_atom, int force_stride_comp, bool force_fp32,
+                               double *d_eatom, double *d_vatom, int vatom_stride_atom, int vatom_stride_comp,
+                               bool need_ev, bool eflag_global_in, bool vflag_global_in,
+                               void *cuda_stream);
 };
 
 }    // namespace LAMMPS_NS

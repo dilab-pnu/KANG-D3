@@ -326,6 +326,33 @@ def run_suite(device="gpu"):
                 os.chmod(lmp_ex / "src" / "pair_d3_kang.cu", 0o444)
                 rc_ro = subprocess.run([bash_exe, str(HERE.parent.parent / "install.sh"), str(lmp_ex)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT).returncode
                 report("install.sh aborts when cp fails", 0.0 if rc_ro != 0 else 1.0, 0.5)
+            # S5: install.sh copies Kokkos wrapper only when src/KOKKOS exists and refreshes on rerun
+            lmp_nokk = Path(td) / "lmp_nokk"
+            (lmp_nokk / "src").mkdir(parents=True)
+            (lmp_nokk / "cmake").mkdir(parents=True)
+            (lmp_nokk / "src" / "pair.h").write_text("// stub\n")
+            (lmp_nokk / "cmake" / "CMakeLists.txt").write_text("# plain\n")
+            subprocess.run([bash_exe, str(HERE.parent.parent / "install.sh"), str(lmp_nokk)], check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            report("install.sh skips KOKKOS dir when absent", 0.0 if not (lmp_nokk / "src" / "KOKKOS").exists() else 1.0, 0.5)
+            lmp_kk = Path(td) / "lmp_kk"
+            (lmp_kk / "src" / "KOKKOS").mkdir(parents=True)
+            (lmp_kk / "cmake").mkdir(parents=True)
+            (lmp_kk / "src" / "pair.h").write_text("// stub\n")
+            (lmp_kk / "cmake" / "CMakeLists.txt").write_text("# KANG-D3 pair d3/kang\n--fmad=true;--expt-relaxed-constexpr\n")
+            out_kk1 = subprocess.run([bash_exe, str(HERE.parent.parent / "install.sh"), str(lmp_kk)], check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True).stdout
+            out_kk2 = subprocess.run([bash_exe, str(HERE.parent.parent / "install.sh"), str(lmp_kk)], check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True).stdout
+            ok_kk1 = (
+                (lmp_kk / "src" / "KOKKOS" / "pair_d3_kang_kokkos.h").is_file()
+                and (lmp_kk / "src" / "KOKKOS" / "pair_d3_kang_kokkos.cpp").is_file()
+                and "copied src/KOKKOS/pair_d3_kang_kokkos.h" in out_kk1
+                and "copied src/KOKKOS/pair_d3_kang_kokkos.cpp" in out_kk1
+            )
+            ok_kk2 = (
+                "unchanged src/KOKKOS/pair_d3_kang_kokkos.h" in out_kk2
+                and "unchanged src/KOKKOS/pair_d3_kang_kokkos.cpp" in out_kk2
+            )
+            report("install.sh copies KOKKOS files even with existing mark", 0.0 if ok_kk1 else 1.0, 0.5)
+            report("install.sh reports unchanged KOKKOS files on rerun", 0.0 if ok_kk2 else 1.0, 0.5)
 
     # P0 option parsing, version, and C API rcut3 sentinel checks
     report("package version is 0.1.3", 0.0 if __version__ == "0.1.3" else 1.0, 0.5)

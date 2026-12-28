@@ -354,3 +354,53 @@ void PairD3Kang::compute(int eflag, int vflag) {
 
 /* ---------------------------------------------------------------------- */
 
+void PairD3Kang::compute_device_bridge(int n, const void *d_pos, int pos_stride_atom, int pos_stride_comp,
+                                       bool pos_fp32, const int *d_types, void *d_forces,
+                                       int force_stride_atom, int force_stride_comp, bool force_fp32,
+                                       double *d_eatom, double *d_vatom, int vatom_stride_atom, int vatom_stride_comp,
+                                       bool need_ev, bool eflag_global_in, bool vflag_global_in,
+                                       void *cuda_stream) {
+    if (n <= 0) return;
+    if (!d_pos || !d_types || !d_forces)
+        error->one(FLERR, "pair d3/kang/kk: null device pointer");
+    if (pos_stride_atom <= 0 || pos_stride_comp <= 0 || force_stride_atom <= 0 || force_stride_comp <= 0)
+        error->one(FLERR, "pair d3/kang/kk: non-positive device view stride");
+    if (d_vatom && (vatom_stride_atom <= 0 || vatom_stride_comp <= 0))
+        error->one(FLERR, "pair d3/kang/kk: non-positive vatom view stride");
+
+    double lat[9] = {
+        domain->xprd, 0.0, 0.0,
+        domain->xy, domain->yprd, 0.0,
+        domain->xz, domain->yz, domain->zprd};
+    const int periodic[3] = {domain->xperiodic, domain->yperiodic, domain->zperiodic};
+    const double origin[3] = {domain->boxlo[0], domain->boxlo[1], domain->boxlo[2]};
+
+    kangd3::DeviceIO io{};
+    io.d_pos = d_pos;
+    io.pos_stride_atom = pos_stride_atom;
+    io.pos_stride_comp = pos_stride_comp;
+    io.pos_fp32 = pos_fp32;
+    io.d_types = d_types;
+    io.type_offset = 1;           // LAMMPS atom->type is 1-based
+    io.d_forces = d_forces;
+    io.force_stride_atom = force_stride_atom;
+    io.force_stride_comp = force_stride_comp;
+    io.force_fp32 = force_fp32;
+    io.accumulate = true;
+    io.out_energy = eflag_global_in ? static_cast<void *>(&eng_vdwl) : nullptr;
+    io.out_virial = vflag_global_in ? static_cast<void *>(virial) : nullptr;
+    io.ev_on_device = false;
+    io.d_atom_energy = d_eatom;
+    io.d_atom_virial = d_vatom;
+    io.vatom_stride_atom = vatom_stride_atom;
+    io.vatom_stride_comp = vatom_stride_comp;
+    io.sync_check = (d_eatom != nullptr || d_vatom != nullptr);
+    io.stream = static_cast<cudaStream_t>(cuda_stream);
+
+    kangd3::Engine &g = impl->eng;
+    g.need_ev = need_ev;
+    g.compute_device(n, io, lat, origin, periodic);
+}
+
+/* ---------------------------------------------------------------------- */
+

@@ -30,6 +30,17 @@ for f in pair_d3_kang.cu pair_d3_kang.h d3_kang_gpu.cuh d3_kang_core.h d3_kang_p
     fi
 done
 
+if [ -d "$LMP/src/KOKKOS" ]; then
+    for f in pair_d3_kang_kokkos.h pair_d3_kang_kokkos.cpp; do
+        if cmp -s "$HERE/src/KOKKOS/$f" "$LMP/src/KOKKOS/$f"; then
+            echo "unchanged src/KOKKOS/$f"
+        else
+            cp "$HERE/src/KOKKOS/$f" "$LMP/src/KOKKOS/"
+            echo "copied src/KOKKOS/$f"
+        fi
+    done
+fi
+
 MARK='# KANG-D3 pair d3/kang'
 # pair_d3_kang.cu is compiled with fused multiply-add (--fmad=true: up to 6 % faster on an RTX 4090,
 # same fp32 accuracy against fp64). KANGD3_FMAD=false bash install.sh ... switches it off.
