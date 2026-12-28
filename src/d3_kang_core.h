@@ -491,11 +491,23 @@ struct CellGrid {
             }
         }
 
+        update_offsets_from_metric(lat, nc, periodic, h, rthr, cnthr);
+    }
+
+    // Shared by CPU CellGrid::build and GPU CellGridGPU: updates cellvec/nc/periodic/offsets_key/offk/offd in place.
+    void update_offsets_from_metric(const double lat_bohr[9], const int nc_in[3], const int periodic_in[3],
+                                    const double h_in[3], double rthr, double cnthr) {
+        for (int k = 0; k < 9; k++) lat[k] = lat_bohr[k];
+        for (int d = 0; d < 3; d++) {
+            nc[d] = nc_in[d];
+            periodic[d] = periodic_in[d];
+            for (int k = 0; k < 3; k++) cellvec[3 * d + k] = lat_bohr[3 * d + k] / nc_in[d];
+        }
         std::vector<double> key(cellvec, cellvec + 9);
         for (int d = 0; d < 3; d++) { key.push_back(nc[d]); key.push_back(periodic[d]); }
         key.push_back(rthr); key.push_back(cnthr);
         if (!reuse_offsets || key != offsets_key) {
-            const double w[3] = {h[0] / nc[0], h[1] / nc[1], h[2] / nc[2]};
+            const double w[3] = {h_in[0] / nc[0], h_in[1] / nc[1], h_in[2] / nc[2]};
             std::vector<int> k_cn, k_vdw;
             std::vector<double> d_cn, d_vdw;
             build_offsets(std::sqrt(cnthr), w, k_cn, d_cn);

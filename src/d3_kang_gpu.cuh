@@ -21,6 +21,9 @@
 
 #include <type_traits>
 #include <cuda_runtime.h>
+#ifdef __CUDACC__
+#include <cub/cub.cuh>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -70,8 +73,17 @@ struct DevBuf {
         if (n) cuda_check(cudaMemcpy(p, host, n * sizeof(T), cudaMemcpyHostToDevice), "cudaMemcpy to device", e);
     }
     void upload(const std::vector<T> &v, const ErrorFn &e) { upload(v.data(), v.size(), e); }
+    void upload_async(const T *host, size_t n, cudaStream_t stream, const ErrorFn &e) {
+        reserve(n, e);
+        if (n) cuda_check(cudaMemcpyAsync(p, host, n * sizeof(T), cudaMemcpyHostToDevice, stream),
+                          "cudaMemcpyAsync to device", e);
+    }
     void download(T *host, size_t n, const ErrorFn &e) {
         if (n) cuda_check(cudaMemcpy(host, p, n * sizeof(T), cudaMemcpyDeviceToHost), "cudaMemcpy to host", e);
+    }
+    void download_async(T *host, size_t n, cudaStream_t stream, const ErrorFn &e) {
+        if (n) cuda_check(cudaMemcpyAsync(host, p, n * sizeof(T), cudaMemcpyDeviceToHost, stream),
+                          "cudaMemcpyAsync to host", e);
     }
     void release() {
         if (p) cudaFree(p);
@@ -147,6 +159,7 @@ struct DevState {
     HostArrays<R> host;
     HostBuf<Pos4<R>> pos_pin;     // pinned host staging for per-step position upload (GPU path)
     DevBuf<Pos4<R>> pos;
+    DevBuf<Pos4<R>> pos_u;        // unsorted GPU staging for CellGridGPU
     DevBuf<R> offd_cn, offd_vdw, rcov, pairpar, cn, p, dp, G, dc6i, r0ab, r0c;
     DevBuf<AtmNb<R>> atm_list;    // pass 3b: neighbor lists of the resident blocks
     std::vector<R> h_cn, h_p, h_dp, h_G, h_dc6i;      // host path work arrays
@@ -157,12 +170,312 @@ struct DevState {
     void release() {
         dev_offsets_gen = -1;
         pos_pin.release();
-        pos.release(); offd_cn.release(); offd_vdw.release(); rcov.release(); pairpar.release();
+        pos.release(); pos_u.release(); offd_cn.release(); offd_vdw.release(); rcov.release(); pairpar.release();
         cn.release(); p.release(); dp.release(); G.release(); dc6i.release(); r0ab.release(); r0c.release(); atm_list.release();
     }
 };
 
+struct DeviceIO {
+    const void *d_pos = nullptr;
+    int pos_stride_atom = 3;
+    int pos_stride_comp = 1;
+    bool pos_fp32 = false;
+    const int *d_types = nullptr;
+    int type_offset = 0;            // 0 for 0-based, 1 for 1-based (LAMMPS)
+    void *d_forces = nullptr;
+    int force_stride_atom = 3;
+    int force_stride_comp = 1;
+    bool force_fp32 = false;
+    bool accumulate = false;
+    void *out_energy = nullptr;     // double[1] host or device
+    void *out_virial = nullptr;     // double[6] host or device
+    bool ev_on_device = false;
+    double *d_atom_energy = nullptr;
+    double *d_atom_virial = nullptr;
+    int vatom_stride_atom = 6;
+    int vatom_stride_comp = 1;
+    bool sync_check = false;
+    cudaStream_t stream = nullptr;
+};
+
+struct BoxParams {
+    double orig_ang[3];
+    double inv[9];
+    double cellvec[9];
+    int nc[3];
+    int periodic[3];
+};
+
 }    // namespace kangd3
+
+/* ---- GPU cell-list builder and device I/O kernels (zero-copy path) ---- */
+
+__device__ __forceinline__ double kangd3_dev_nan() {
+    return __longlong_as_double(0x7ff8000000000000LL);
+}
+
+template <bool POS_FP32>
+__device__ __forceinline__ double kangd3_load_pos(const void *base, long long idx) {
+    return POS_FP32 ? static_cast<double>(static_cast<const float *>(base)[idx])
+                    : static_cast<const double *>(base)[idx];
+}
+
+template <bool POS_FP32>
+__global__ void kangd3_kernel_nonperiodic_frac(int n, const void *d_pos, int psa, int psc,
+                                               kangd3::BoxParams bp, double *d_frac_np, int *d_err) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    const long long base = static_cast<long long>(i) * psa;
+    const double px = kangd3_load_pos<POS_FP32>(d_pos, base);
+    const double py = kangd3_load_pos<POS_FP32>(d_pos, base + psc);
+    const double pz = kangd3_load_pos<POS_FP32>(d_pos, base + 2LL * psc);
+    const bool ok = isfinite(px) && isfinite(py) && isfinite(pz);
+    if (!ok) atomicExch(d_err, 1);
+    const double rx = ok ? (px - bp.orig_ang[0]) / kangd3::AU_TO_ANG : 0.0;
+    const double ry = ok ? (py - bp.orig_ang[1]) / kangd3::AU_TO_ANG : 0.0;
+    const double rz = ok ? (pz - bp.orig_ang[2]) / kangd3::AU_TO_ANG : 0.0;
+    for (int d = 0; d < 3; d++) {
+        if (bp.periodic[d]) continue;
+        const double s = rx * bp.inv[3 * d] + ry * bp.inv[3 * d + 1] + rz * bp.inv[3 * d + 2];
+        if (!isfinite(s)) {
+            atomicExch(d_err, 1);
+            d_frac_np[static_cast<long long>(d) * n + i] = 0.0;
+        } else {
+            d_frac_np[static_cast<long long>(d) * n + i] = s;
+        }
+    }
+}
+
+template <typename R, bool POS_FP32>
+__global__ void kangd3_kernel_bin_atoms(int n, const void *d_pos, int psa, int psc,
+                                        const int *d_types, int type_offset,
+                                        const int *d_type_map, int nt_user,
+                                        kangd3::BoxParams bp,
+                                        int *d_cid_in, int *d_idx_in,
+                                        kangd3::Pos4<R> *d_pos_u, int *d_cxyz_u,
+                                        int *d_cell_count, int *d_err) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    const long long base = static_cast<long long>(i) * psa;
+    const double px = kangd3_load_pos<POS_FP32>(d_pos, base);
+    const double py = kangd3_load_pos<POS_FP32>(d_pos, base + psc);
+    const double pz = kangd3_load_pos<POS_FP32>(d_pos, base + 2LL * psc);
+    const long long t_raw = static_cast<long long>(d_types[i]) - type_offset;
+    bool ok = isfinite(px) && isfinite(py) && isfinite(pz) && (t_raw >= 0) && (t_raw < nt_user);
+    int cid = 0, ci[3] = {0, 0, 0};
+    double xv[3] = {0.0, 0.0, 0.0};
+    int t_elem = 0;
+    if (ok) {
+        t_elem = d_type_map[static_cast<int>(t_raw)];
+        const double rx = (px - bp.orig_ang[0]) / kangd3::AU_TO_ANG;
+        const double ry = (py - bp.orig_ang[1]) / kangd3::AU_TO_ANG;
+        const double rz = (pz - bp.orig_ang[2]) / kangd3::AU_TO_ANG;
+        double u[3] = {0.0, 0.0, 0.0};
+        for (int d = 0; d < 3; d++) {
+            double s = rx * bp.inv[3 * d] + ry * bp.inv[3 * d + 1] + rz * bp.inv[3 * d + 2];
+            if (!isfinite(s)) {
+                ok = false;
+                break;
+            }
+            if (bp.periodic[d]) s -= floor(s);
+            const double sc = s * bp.nc[d];
+            if (!isfinite(sc)) {
+                ok = false;
+                break;
+            }
+            int c = static_cast<int>(floor(sc));
+            if (c < 0) c = 0;
+            if (c >= bp.nc[d]) c = bp.nc[d] - 1;
+            ci[d] = c;
+            u[d] = sc - c;
+        }
+        if (ok) {
+            cid = (ci[0] * bp.nc[1] + ci[1]) * bp.nc[2] + ci[2];
+            for (int k = 0; k < 3; k++)
+                xv[k] = u[0] * bp.cellvec[k] + u[1] * bp.cellvec[3 + k] + u[2] * bp.cellvec[6 + k];
+        }
+    }
+    if (!ok) {
+        atomicExch(d_err, 1);
+        cid = 0;
+        ci[0] = ci[1] = ci[2] = 0;
+        xv[0] = xv[1] = xv[2] = 0.0;
+        t_elem = 0;
+    }
+    d_cid_in[i] = cid;
+    d_idx_in[i] = i;
+    d_pos_u[i] = kangd3::Pos4<R>{static_cast<R>(xv[0]), static_cast<R>(xv[1]), static_cast<R>(xv[2]), t_elem};
+    const long long cb = 3LL * i;
+    d_cxyz_u[cb] = ci[0];
+    d_cxyz_u[cb + 1] = ci[1];
+    d_cxyz_u[cb + 2] = ci[2];
+    atomicAdd(&d_cell_count[cid], 1);
+}
+
+__global__ void kangd3_kernel_set_cs1(int n, int *cell_start) {
+    if (blockIdx.x == 0 && threadIdx.x == 0) {
+        cell_start[0] = 0;
+        cell_start[1] = n;
+    }
+}
+
+__global__ void kangd3_kernel_fill_ev_empty(double *d_e, double *d_v, bool use_nan) {
+    if (blockIdx.x == 0 && threadIdx.x == 0) {
+        const double val = use_nan ? kangd3_dev_nan() : 0.0;
+        if (d_e) d_e[0] = val;
+        if (d_v) {
+            for (int c = 0; c < 6; c++) d_v[c] = val;
+        }
+    }
+}
+
+template <typename R>
+__global__ void kangd3_kernel_gather_sorted(int n, const int *d_order,
+                                            const kangd3::Pos4<R> *d_pos_u, const int *d_cxyz_u,
+                                            kangd3::Pos4<R> *d_pos_s, int *d_cxyz_s) {
+    const int s = blockIdx.x * blockDim.x + threadIdx.x;
+    if (s >= n) return;
+    const int i = d_order[s];
+    d_pos_s[s] = d_pos_u[i];
+    const long long sb = 3LL * s;
+    const long long ib = 3LL * i;
+    d_cxyz_s[sb] = d_cxyz_u[ib];
+    d_cxyz_s[sb + 1] = d_cxyz_u[ib + 1];
+    d_cxyz_s[sb + 2] = d_cxyz_u[ib + 2];
+}
+
+template <bool FORCE_FP32, bool ACCUM, bool NEED_EV>
+__global__ void kangd3_kernel_scatter_outputs(
+    int n, const int *d_order, const double *d_f, const double *d_ev,
+    void *d_forces, int fsa, int fsc,
+    double *d_atom_energy, double *d_atom_virial, int vsa, int vsc,
+    double *d_out_energy_dev, double *d_out_virial_dev,
+    int *d_err) {
+    const int s = blockIdx.x * blockDim.x + threadIdx.x;
+    if (s >= n) return;
+    const int orig_i = d_order ? d_order[s] : s;
+    const double fconv = kangd3::AU_TO_EV / kangd3::AU_TO_ANG;
+    const double econv = kangd3::AU_TO_EV;
+
+    const long long fb = 3LL * s;
+    const double fx = d_f[fb], fy = d_f[fb + 1], fz = d_f[fb + 2];
+    if (!isfinite(fx) || !isfinite(fy) || !isfinite(fz)) {
+        atomicCAS(d_err, 0, 2);
+    } else if (d_forces) {
+        const long long dst = static_cast<long long>(orig_i) * fsa;
+        if constexpr (FORCE_FP32) {
+            float *fo = static_cast<float *>(d_forces);
+            const float vx = static_cast<float>(fx * fconv);
+            const float vy = static_cast<float>(fy * fconv);
+            const float vz = static_cast<float>(fz * fconv);
+            if constexpr (ACCUM) {
+                fo[dst] += vx; fo[dst + fsc] += vy; fo[dst + 2LL * fsc] += vz;
+            } else {
+                fo[dst] = vx; fo[dst + fsc] = vy; fo[dst + 2LL * fsc] = vz;
+            }
+        } else {
+            double *fo = static_cast<double *>(d_forces);
+            const double vx = fx * fconv, vy = fy * fconv, vz = fz * fconv;
+            if constexpr (ACCUM) {
+                fo[dst] += vx; fo[dst + fsc] += vy; fo[dst + 2LL * fsc] += vz;
+            } else {
+                fo[dst] = vx; fo[dst + fsc] = vy; fo[dst + 2LL * fsc] = vz;
+            }
+        }
+    }
+
+    if constexpr (NEED_EV) {
+        const long long eb = 7LL * s;
+        bool ev_ok = true;
+        for (int c = 0; c < 7; c++) ev_ok = ev_ok && isfinite(d_ev[eb + c]);
+        if (!ev_ok) {
+            atomicCAS(d_err, 0, 2);
+        } else {
+            if (d_atom_energy) {
+                const double ae = d_ev[eb] * econv;
+                if constexpr (ACCUM) d_atom_energy[orig_i] += ae;
+                else d_atom_energy[orig_i] = ae;
+            }
+            if (d_atom_virial) {
+                const long long vd = static_cast<long long>(orig_i) * vsa;
+                for (int c = 0; c < 6; c++) {
+                    const double av = d_ev[eb + 1 + c] * econv;
+                    if constexpr (ACCUM) d_atom_virial[vd + static_cast<long long>(c) * vsc] += av;
+                    else d_atom_virial[vd + static_cast<long long>(c) * vsc] = av;
+                }
+            }
+        }
+    } else if (!ACCUM) {
+        if (d_atom_energy) d_atom_energy[orig_i] = kangd3_dev_nan();
+        if (d_atom_virial) {
+            const long long vd = static_cast<long long>(orig_i) * vsa;
+            for (int c = 0; c < 6; c++) d_atom_virial[vd + static_cast<long long>(c) * vsc] = kangd3_dev_nan();
+        }
+        if (s == 0) {
+            if (d_out_energy_dev) d_out_energy_dev[0] = kangd3_dev_nan();
+            if (d_out_virial_dev) {
+                for (int c = 0; c < 6; c++) d_out_virial_dev[c] = kangd3_dev_nan();
+            }
+        }
+    }
+}
+
+__global__ void kangd3_kernel_reduce_ev_p1(int n, const double *d_ev, double *d_part) {
+    constexpr int B = 256;
+    __shared__ double sh[7 * B];
+    const int tid = threadIdx.x;
+    double acc[7] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    for (int s = blockIdx.x * B + tid; s < n; s += gridDim.x * B) {
+        const long long eb = 7LL * s;
+        for (int c = 0; c < 7; c++) acc[c] += d_ev[eb + c];
+    }
+    for (int c = 0; c < 7; c++) sh[c * B + tid] = acc[c];
+    __syncthreads();
+    for (int half = B / 2; half > 0; half >>= 1) {
+        if (tid < half)
+            for (int c = 0; c < 7; c++) sh[c * B + tid] += sh[c * B + tid + half];
+        __syncthreads();
+    }
+    if (tid == 0) {
+        for (int c = 0; c < 7; c++) d_part[blockIdx.x * 7 + c] = sh[c * B];
+    }
+}
+
+__global__ void kangd3_kernel_reduce_ev_p2(int nblk, const double *d_part, const int *d_err,
+                                           double *d_ev_out, double *d_out_energy_dev,
+                                           double *d_out_virial_dev, bool accumulate) {
+    constexpr int B = 256;
+    __shared__ double sh[7 * B];
+    const int tid = threadIdx.x;
+    double acc[7] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    for (int b = tid; b < nblk; b += B) {
+        for (int c = 0; c < 7; c++) acc[c] += d_part[b * 7 + c];
+    }
+    for (int c = 0; c < 7; c++) sh[c * B + tid] = acc[c];
+    __syncthreads();
+    for (int half = B / 2; half > 0; half >>= 1) {
+        if (tid < half)
+            for (int c = 0; c < 7; c++) sh[c * B + tid] += sh[c * B + tid + half];
+        __syncthreads();
+    }
+    if (tid == 0) {
+        const double econv = kangd3::AU_TO_EV;
+        for (int c = 0; c < 7; c++) d_ev_out[c] = sh[c * B] * econv;
+        d_ev_out[7] = static_cast<double>(*d_err);
+        if (*d_err == 0) {
+            if (d_out_energy_dev) {
+                if (accumulate) d_out_energy_dev[0] += d_ev_out[0];
+                else d_out_energy_dev[0] = d_ev_out[0];
+            }
+            if (d_out_virial_dev) {
+                for (int c = 0; c < 6; c++) {
+                    if (accumulate) d_out_virial_dev[c] += d_ev_out[1 + c];
+                    else d_out_virial_dev[c] = d_ev_out[1 + c];
+                }
+            }
+        }
+    }
+}
 
 /* ---- kernels: one thread per atom, the body is in d3_kang_core.h ---- */
 
@@ -459,6 +772,8 @@ class Engine {
         tune_ev = -1;
         ev_mismatch_streak = 0;
         warm_ev_cnt[0] = warm_ev_cnt[1] = 0;
+        mon_pending = false;
+        mon_pending_ev = 0;
         grid.reset_nonperiodic_cache();
     }
     void invalidate_device() {
@@ -659,14 +974,51 @@ class Engine {
         else compute_impl<float>(n, x, type0, lat, origin, periodic);
     }
 
+    /* Zero-copy device-pointer entry point (GPU mode only). */
+    void compute_device(int n, const DeviceIO &io, const double *lat, const double *origin, const int *periodic) {
+        if (!use_gpu) on_error("compute_device requires GPU mode");
+        if (!dmp_set) on_error("elements or damping not set");
+        if (n < 0 || static_cast<long long>(n) * MAXC > INT_MAX) on_error("atom count out of range");
+        if (!std::isfinite(rthr) || !std::isfinite(cnthr) || !(rthr > 0.0) || !(cnthr > 0.0))
+            on_error("cutoffs must be finite and positive");
+        if (n == 0) {
+            if (!io.accumulate && (io.out_energy || io.out_virial)) {
+                if (io.ev_on_device) {
+                    kangd3_kernel_fill_ev_empty<<<1, 1, 0, io.stream>>>(
+                        static_cast<double *>(io.out_energy), static_cast<double *>(io.out_virial), !need_ev);
+                    cuda_check(cudaGetLastError(), "launch of kangd3_kernel_fill_ev_empty", on_error);
+                } else {
+                    const double val = need_ev ? 0.0 : std::nan("");
+                    if (io.out_energy) *static_cast<double *>(io.out_energy) = val;
+                    if (io.out_virial) {
+                        double *hv = static_cast<double *>(io.out_virial);
+                        for (int c = 0; c < 6; c++) hv[c] = val;
+                    }
+                }
+            }
+            return;
+        }
+        if (!types_ready) on_error("elements or damping not set");
+        int cur_dev = -1;
+        cuda_check(cudaGetDevice(&cur_dev), "cudaGetDevice", on_error);
+        if (cur_dev != gpu_dev) init_device();
+        if (use_fp64) compute_device_impl<double>(n, io, lat, origin, periodic);
+        else compute_device_impl<float>(n, io, lat, origin, periodic);
+    }
+
     void release() {
         int prev_dev = -1;
         const bool switch_dev = gpu_dev >= 0 && cudaGetDevice(&prev_dev) == cudaSuccess && prev_dev != gpu_dev;
         if (switch_dev) cudaSetDevice(gpu_dev);
         dev_offk_gen = -1;
+        mon_pending = false;
+        mon_pending_ev = 0;
         f_host.release(); ev_host.release();
-        cxyz.release(); cell_start.release(); offk_cn.release(); offk_vdw.release(); mxc.release(); atm_maxcnt.release();
+        h_np_buf.release(); h_ev_ret.release(); h_err_ret.release(); h_atm_cap.release();
+        cxyz.release(); d_cxyz_u.release(); cell_start.release(); offk_cn.release(); offk_vdw.release(); mxc.release(); atm_maxcnt.release();
         d_type_map.release(); type_map_uploaded = false;
+        d_cid_in.release(); d_cid_out.release(); d_idx_in.release(); d_order.release(); d_cell_count.release(); d_err.release();
+        d_cub_temp.release(); d_frac_np.release(); d_fminmax.release(); d_ev_part.release(); d_ev_out.release();
         c6ref.release(); cnref.release(); f.release(); ev.release();
         sf.release(); sd.release();
         if (ev0) cudaEventDestroy(ev0);
@@ -821,6 +1173,8 @@ class Engine {
     int tune_ev = -1;             // latched need_ev (0 or 1) for the active tuning/monitoring regime
     int ev_mismatch_streak = 0;   // consecutive mismatched-need_ev calls
     int warm_ev_cnt[2] = {0, 0};  // need_ev counts observed during warm-up (selects majority regime)
+    bool mon_pending = false;     // async steady-state monitor event recorded on ev0/ev1
+    int mon_pending_ev = 0;
     void monitor(float ms, int cur_ev) {
         if (!retune || tuned_tpa == 0) return;
         if (tune_ev >= 0 && cur_ev != tune_ev) {
@@ -953,7 +1307,13 @@ class Engine {
     CellGrid grid;
     bool types_ready = false;
 
-    DevBuf<int> cxyz, cell_start, offk_cn, offk_vdw, mxc, d_type_map;
+    DevBuf<int> cxyz, d_cxyz_u, cell_start, offk_cn, offk_vdw, mxc, d_type_map;
+    DevBuf<int> d_cid_in, d_cid_out, d_idx_in, d_order, d_cell_count, d_err;
+    DevBuf<unsigned char> d_cub_temp;
+    DevBuf<double> d_frac_np, d_fminmax, d_ev_part, d_ev_out;
+    HostBuf<double> h_np_buf, h_ev_ret;
+    HostBuf<int> h_err_ret;
+    HostBuf<unsigned long long> h_atm_cap;
     DevBuf<unsigned long long> atm_maxcnt;
     DevBuf<double> c6ref, cnref, f, ev;
     DevState<float> sf;
@@ -1150,6 +1510,7 @@ class Engine {
         /* ---- GPU passes ---- */
         const bool record_gpu_ms = autok && (measuring || retune);
         if (record_gpu_ms) {
+            mon_pending = false;
             if (!ev0) {
                 cudaEvent_t tmp = nullptr;
                 cuda_check(cudaEventCreate(&tmp), "cudaEventCreate", e);
@@ -1168,48 +1529,46 @@ class Engine {
         const int gb = big ? KANGD3_BLOCK_BIG : KANGD3_BLOCK;
         const int gblocks = (n + gb / tpa_used - 1) / (gb / tpa_used);
 
-#define KANGD3_LAUNCH_CN(W)                                                                              \
-    if (big) kangd3_kernel_cn_group<R, KANGD3_BLOCK_BIG, W><<<gblocks, KANGD3_BLOCK_BIG>>>(v, tpa_used);      \
-    else if (tpa_used > 32) kangd3_kernel_cn_group<R, KANGD3_BLOCK, W><<<gblocks, KANGD3_BLOCK>>>(v, tpa_used);     \
-    else if (tpa_used > 1) kangd3_kernel_cn_warp<R, KANGD3_BLOCK, W><<<gblocks, KANGD3_BLOCK>>>(v, tpa_used);   \
-    else kangd3_kernel_cn<R, W><<<blocks, threads>>>(v)
-        KANGD3_LAUNCH_CN(1);
-#undef KANGD3_LAUNCH_CN
+#define KANGD3_LAUNCH_CN_S(W, STRM)                                                                       \
+    if (big) kangd3_kernel_cn_group<R, KANGD3_BLOCK_BIG, W><<<gblocks, KANGD3_BLOCK_BIG, 0, STRM>>>(v, tpa_used); \
+    else if (tpa_used > 32) kangd3_kernel_cn_group<R, KANGD3_BLOCK, W><<<gblocks, KANGD3_BLOCK, 0, STRM>>>(v, tpa_used); \
+    else if (tpa_used > 1) kangd3_kernel_cn_warp<R, KANGD3_BLOCK, W><<<gblocks, KANGD3_BLOCK, 0, STRM>>>(v, tpa_used); \
+    else kangd3_kernel_cn<R, W><<<blocks, threads, 0, STRM>>>(v)
+        KANGD3_LAUNCH_CN_S(1, 0);
         cuda_check(cudaGetLastError(), "launch of kangd3_kernel_cn", e);
         if (timing) cuda_check(cudaDeviceSynchronize(), "kangd3_kernel_cn", e);
         auto t3 = clock::now();
 
         auto t4 = clock::now();
 
-#define KANGD3_LAUNCH_VDW(O)                                                                              \
-    if (big) kangd3_kernel_vdw_group<R, KANGD3_BLOCK_BIG, O><<<gblocks, KANGD3_BLOCK_BIG>>>(v, tpa_used);     \
-    else if (tpa_used > 32) kangd3_kernel_vdw_group<R, KANGD3_BLOCK, O><<<gblocks, KANGD3_BLOCK>>>(v, tpa_used);     \
+#define KANGD3_LAUNCH_VDW_S(O, STRM)                                                                      \
+    if (big) kangd3_kernel_vdw_group<R, KANGD3_BLOCK_BIG, O><<<gblocks, KANGD3_BLOCK_BIG, 0, STRM>>>(v, tpa_used); \
+    else if (tpa_used > 32) kangd3_kernel_vdw_group<R, KANGD3_BLOCK, O><<<gblocks, KANGD3_BLOCK, 0, STRM>>>(v, tpa_used); \
     else if (tpa_used > 1) {                                                                              \
         if constexpr (std::is_same<R, float>::value) {                                                    \
-            if (vdw_cap_now()) kangd3_kernel_vdw_warp<R, KANGD3_BLOCK, O, 1><<<gblocks, KANGD3_BLOCK>>>(v, tpa_used); \
-            else kangd3_kernel_vdw_warp<R, KANGD3_BLOCK, O, 0><<<gblocks, KANGD3_BLOCK>>>(v, tpa_used);   \
+            if (vdw_cap_now()) kangd3_kernel_vdw_warp<R, KANGD3_BLOCK, O, 1><<<gblocks, KANGD3_BLOCK, 0, STRM>>>(v, tpa_used); \
+            else kangd3_kernel_vdw_warp<R, KANGD3_BLOCK, O, 0><<<gblocks, KANGD3_BLOCK, 0, STRM>>>(v, tpa_used); \
         } else {                                                                                          \
-            kangd3_kernel_vdw_warp<R, KANGD3_BLOCK, O, 0><<<gblocks, KANGD3_BLOCK>>>(v, tpa_used);        \
+            kangd3_kernel_vdw_warp<R, KANGD3_BLOCK, O, 0><<<gblocks, KANGD3_BLOCK, 0, STRM>>>(v, tpa_used); \
         }                                                                                                 \
     } else {                                                                                              \
         if constexpr (std::is_same<R, float>::value) {                                                    \
-            if (vdw_cap_now()) kangd3_kernel_vdw<R, O, 1><<<blocks, threads>>>(v);                        \
-            else kangd3_kernel_vdw<R, O, 0><<<blocks, threads>>>(v);                                      \
+            if (vdw_cap_now()) kangd3_kernel_vdw<R, O, 1><<<blocks, threads, 0, STRM>>>(v);               \
+            else kangd3_kernel_vdw<R, O, 0><<<blocks, threads, 0, STRM>>>(v);                             \
         } else {                                                                                          \
-            kangd3_kernel_vdw<R, O, 0><<<blocks, threads>>>(v);                                           \
+            kangd3_kernel_vdw<R, O, 0><<<blocks, threads, 0, STRM>>>(v);                                  \
         }                                                                                                 \
     }
         switch (vdw_opt) {
-            case 1: KANGD3_LAUNCH_VDW(1); break;
-            case 2: KANGD3_LAUNCH_VDW(2); break;
-            case 3: KANGD3_LAUNCH_VDW(3); break;
-            case 4: KANGD3_LAUNCH_VDW(4); break;
-            case 5: KANGD3_LAUNCH_VDW(5); break;
-            case 6: KANGD3_LAUNCH_VDW(6); break;
-            case 7: KANGD3_LAUNCH_VDW(7); break;
-            default: KANGD3_LAUNCH_VDW(0);
+            case 1: KANGD3_LAUNCH_VDW_S(1, 0); break;
+            case 2: KANGD3_LAUNCH_VDW_S(2, 0); break;
+            case 3: KANGD3_LAUNCH_VDW_S(3, 0); break;
+            case 4: KANGD3_LAUNCH_VDW_S(4, 0); break;
+            case 5: KANGD3_LAUNCH_VDW_S(5, 0); break;
+            case 6: KANGD3_LAUNCH_VDW_S(6, 0); break;
+            case 7: KANGD3_LAUNCH_VDW_S(7, 0); break;
+            default: KANGD3_LAUNCH_VDW_S(0, 0);
         }
-#undef KANGD3_LAUNCH_VDW
         cuda_check(cudaGetLastError(), "launch of kangd3_kernel_vdw", e);
         if (timing) cuda_check(cudaDeviceSynchronize(), "kangd3_kernel_vdw", e);
         auto t5 = clock::now();
@@ -1248,13 +1607,12 @@ class Engine {
                 t_atm_call = std::chrono::duration<double>(clock::now() - t5).count();
             }
         }
-#define KANGD3_LAUNCH_CNF(NOEV)                                                                                   \
-    if (big) kangd3_kernel_cnforce_group<R, KANGD3_BLOCK_BIG, NOEV><<<gblocks, KANGD3_BLOCK_BIG>>>(v, tpa_used);  \
-    else if (tpa_used > 32) kangd3_kernel_cnforce_group<R, KANGD3_BLOCK, NOEV><<<gblocks, KANGD3_BLOCK>>>(v, tpa_used); \
-    else if (tpa_used > 1) kangd3_kernel_cnforce_warp<R, KANGD3_BLOCK, NOEV><<<gblocks, KANGD3_BLOCK>>>(v, tpa_used);   \
-    else kangd3_kernel_cnforce<R, NOEV><<<blocks, threads>>>(v)
-        if (need_ev) { KANGD3_LAUNCH_CNF(0); } else { KANGD3_LAUNCH_CNF(1); }
-#undef KANGD3_LAUNCH_CNF
+#define KANGD3_LAUNCH_CNF_S(NOEV, STRM)                                                                   \
+    if (big) kangd3_kernel_cnforce_group<R, KANGD3_BLOCK_BIG, NOEV><<<gblocks, KANGD3_BLOCK_BIG, 0, STRM>>>(v, tpa_used); \
+    else if (tpa_used > 32) kangd3_kernel_cnforce_group<R, KANGD3_BLOCK, NOEV><<<gblocks, KANGD3_BLOCK, 0, STRM>>>(v, tpa_used); \
+    else if (tpa_used > 1) kangd3_kernel_cnforce_warp<R, KANGD3_BLOCK, NOEV><<<gblocks, KANGD3_BLOCK, 0, STRM>>>(v, tpa_used); \
+    else kangd3_kernel_cnforce<R, NOEV><<<blocks, threads, 0, STRM>>>(v)
+        if (need_ev) { KANGD3_LAUNCH_CNF_S(0, 0); } else { KANGD3_LAUNCH_CNF_S(1, 0); }
         cuda_check(cudaGetLastError(), "launch of kangd3_kernel_cnforce", e);
         if (record_gpu_ms) cuda_check(cudaEventRecord(ev1), "cudaEventRecord", e);
         if (timing) cuda_check(cudaDeviceSynchronize(), "kangd3_kernel_cnforce", e);
@@ -1269,6 +1627,477 @@ class Engine {
             cuda_check(cudaEventElapsedTime(&ms, ev0, ev1), "cudaEventElapsedTime", e);
             const int cur_ev = need_ev ? 1 : 0;
             if (measuring) record_trial(ms, cur_ev); else monitor(ms, cur_ev);
+        }
+        if (dev_mem_used_mib < 0) {
+            size_t fr = 0, tot = 0;
+            if (cudaMemGetInfo(&fr, &tot) == cudaSuccess) dev_mem_used_mib = static_cast<long>((tot - fr) >> 20);
+        }
+        record(t0, t1, t2, t3, t4, t5, t6, t7, v, measuring);
+    }
+
+    template <typename R>
+    void compute_device_impl(int n, const DeviceIO &io, const double *lat_ang, const double *origin_ang,
+                             const int *periodic_in) {
+        using clock = std::chrono::steady_clock;
+        const ErrorFn &e = on_error;
+        cudaStream_t stream = io.stream;
+        DevState<R> &st = state(static_cast<R *>(nullptr));
+        const int nt = tp.nt;
+        const size_t nn = static_cast<size_t>(n);
+        const bool all_periodic = periodic_in[0] && periodic_in[1] && periodic_in[2];
+        const int threads = 128;
+        const int blocks = (n + threads - 1) / threads;
+        auto t0 = clock::now();
+
+        // Static parameter tables (uploaded once per precision / element table change)
+        if (!st.host_types_ready) {
+            st.host.set_types(tp, dmp);
+            st.host_types_ready = true;
+        }
+        if (!st.types_uploaded) {
+            st.rcov.upload_async(st.host.rcov.data(), st.host.rcov.size(), stream, e);
+            st.pairpar.upload_async(st.host.pairpar.data(), st.host.pairpar.size(), stream, e);
+            st.r0ab.upload_async(st.host.r0ab.data(), st.host.r0ab.size(), stream, e);
+            st.r0c.upload_async(st.host.r0c.data(), st.host.r0c.size(), stream, e);
+            mxc.upload_async(tp.mxc.data(), tp.mxc.size(), stream, e);
+            c6ref.upload_async(tp.c6ref.data(), tp.c6ref.size(), stream, e);
+            cnref.upload_async(tp.cnref.data(), tp.cnref.size(), stream, e);
+            st.types_uploaded = true;
+        }
+        if (!type_map_uploaded) {
+            d_type_map.upload_async(type_map.data(), type_map.size(), stream, e);
+            type_map_uploaded = true;
+        }
+
+        // Validate lattice & origin on host (9 + 3 doubles)
+        double lat_in_bohr[9], orig_in_bohr[3];
+        for (int d = 0; d < 3; d++) {
+            if (!std::isfinite(origin_ang[d])) e("non-finite box origin");
+            orig_in_bohr[d] = origin_ang[d] / AU_TO_ANG;
+        }
+        for (int k = 0; k < 9; k++) {
+            if (!std::isfinite(lat_ang[k])) e("non-finite lattice vector");
+            lat_in_bohr[k] = lat_ang[k] / AU_TO_ANG;
+        }
+        double inv_in[9], h_in[3];
+        compute_lattice_metric(lat_in_bohr, inv_in, h_in);
+
+        d_err.reserve(1, e);
+        cuda_check(cudaMemsetAsync(d_err.p, 0, sizeof(int), stream), "cudaMemsetAsync d_err", e);
+
+        // Non-periodic fractional min/max (executed on GPU ONLY when at least one axis is non-periodic)
+        double fmin_np[3] = {0.0, 0.0, 0.0}, fmax_np[3] = {1.0, 1.0, 1.0};
+        if (!all_periodic) {
+            d_frac_np.reserve(3 * nn, e);
+            d_fminmax.reserve(6, e);
+            h_np_buf.resize(6, true, e);
+            h_err_ret.resize(1, true, e);
+            BoxParams bp_np{};
+            for (int d = 0; d < 3; d++) {
+                bp_np.orig_ang[d] = origin_ang[d];
+                bp_np.periodic[d] = periodic_in[d];
+                bp_np.nc[d] = 1;
+            }
+            for (int k = 0; k < 9; k++) { bp_np.inv[k] = inv_in[k]; bp_np.cellvec[k] = 0.0; }
+            if (io.pos_fp32)
+                kangd3_kernel_nonperiodic_frac<true><<<blocks, threads, 0, stream>>>(
+                    n, io.d_pos, io.pos_stride_atom, io.pos_stride_comp, bp_np, d_frac_np.p, d_err.p);
+            else
+                kangd3_kernel_nonperiodic_frac<false><<<blocks, threads, 0, stream>>>(
+                    n, io.d_pos, io.pos_stride_atom, io.pos_stride_comp, bp_np, d_frac_np.p, d_err.p);
+            cuda_check(cudaGetLastError(), "launch of kangd3_kernel_nonperiodic_frac", e);
+            size_t tmp_max = 16;
+            for (int d = 0; d < 3; d++) {
+                if (periodic_in[d]) continue;
+                size_t tb1 = 0, tb2 = 0;
+                double *col = d_frac_np.p + static_cast<size_t>(d) * nn;
+                cuda_check(cub::DeviceReduce::Min(nullptr, tb1, col, d_fminmax.p + d, n, stream), "CUB Min size", e);
+                cuda_check(cub::DeviceReduce::Max(nullptr, tb2, col, d_fminmax.p + 3 + d, n, stream), "CUB Max size", e);
+                tmp_max = std::max(tmp_max, std::max(tb1, tb2));
+            }
+            d_cub_temp.reserve(tmp_max, e);
+            for (int d = 0; d < 3; d++) {
+                if (periodic_in[d]) continue;
+                size_t tb = d_cub_temp.cap;
+                double *col = d_frac_np.p + static_cast<size_t>(d) * nn;
+                cuda_check(cub::DeviceReduce::Min(d_cub_temp.p, tb, col, d_fminmax.p + d, n, stream), "CUB Min", e);
+                tb = d_cub_temp.cap;
+                cuda_check(cub::DeviceReduce::Max(d_cub_temp.p, tb, col, d_fminmax.p + 3 + d, n, stream), "CUB Max", e);
+            }
+            d_fminmax.download_async(h_np_buf.p, 6, stream, e);
+            d_err.download_async(h_err_ret.p, 1, stream, e);
+            cuda_check(cudaStreamSynchronize(stream), "non-periodic bounds sync", e);
+            if (h_err_ret[0] != 0) e("non-finite atom position");
+            for (int d = 0; d < 3; d++) {
+                if (periodic_in[d]) continue;
+                fmin_np[d] = h_np_buf[d];
+                fmax_np[d] = h_np_buf[3 + d];
+            }
+        }
+
+        // Choose cell width (matching compute_impl width autotuning) & build offsets cache on host
+        grid.reuse_offsets = true;
+        if (!width_tunable()) { wcur = 0; wtuning = false; tune_adopt = false; }
+        else if (tune_n > 0 && !tune_adopt && std::abs(n - tune_n) > tune_n / 10) reset_tuning();
+
+        double lat_eff[9], orig_eff[3], inv_eff[9], h_eff[3];
+        int nc_eff[3] = {1, 1, 1};
+        do {
+            const double cw = current_width();
+            if (!std::isfinite(cw) || !(cw > 0.0)) e("cell width must be finite and positive");
+            int nc_np[3] = {0, 0, 0};
+            if (!all_periodic) {
+                quantize_nonperiodic_box(lat_in_bohr, orig_in_bohr, periodic_in, cw, fmin_np, fmax_np,
+                                         grid.np_cache, lat_eff, orig_eff, nc_np);
+                compute_lattice_metric(lat_eff, inv_eff, h_eff);
+            } else {
+                for (int k = 0; k < 9; k++) { lat_eff[k] = lat_in_bohr[k]; inv_eff[k] = inv_in[k]; }
+                for (int d = 0; d < 3; d++) { orig_eff[d] = orig_in_bohr[d]; h_eff[d] = h_in[d]; }
+            }
+            for (int d = 0; d < 3; d++) {
+                if (!periodic_in[d] && nc_np[d] > 0) {
+                    nc_eff[d] = nc_np[d];
+                } else {
+                    const double q = std::floor(h_eff[d] / cw);
+                    nc_eff[d] = (q >= 1.0) ? static_cast<int>(std::min(q, 1.0e9)) : 1;
+                }
+            }
+            while (static_cast<double>(nc_eff[0]) * nc_eff[1] * nc_eff[2] > 16.0e6) {
+                int dmax = 0;
+                for (int d = 1; d < 3; d++) if (nc_eff[d] > nc_eff[dmax]) dmax = d;
+                nc_eff[dmax] = (nc_eff[dmax] + 1) / 2;
+            }
+            grid.n = n;
+            grid.update_offsets_from_metric(lat_eff, nc_eff, periodic_in, h_eff, rthr, cnthr);
+        } while (width_duplicate());
+
+        if (st.host.offsets_gen != grid.offsets_gen) {
+            std::vector<R> d_cn(grid.offd_cn.begin(), grid.offd_cn.end());
+            std::vector<R> d_vdw(grid.offd_vdw.begin(), grid.offd_vdw.end());
+            st.host.offd_cn.swap(d_cn);
+            st.host.offd_vdw.swap(d_vdw);
+            st.host.offsets_gen = grid.offsets_gen;
+        }
+        if (st.dev_offsets_gen != grid.offsets_gen) {
+            st.offd_cn.upload_async(st.host.offd_cn.data(), st.host.offd_cn.size(), stream, e);
+            st.offd_vdw.upload_async(st.host.offd_vdw.data(), st.host.offd_vdw.size(), stream, e);
+            st.dev_offsets_gen = grid.offsets_gen;
+        }
+        if (dev_offk_gen != grid.offsets_gen) {
+            offk_cn.upload_async(grid.offk_cn.data(), grid.offk_cn.size(), stream, e);
+            offk_vdw.upload_async(grid.offk_vdw.data(), grid.offk_vdw.size(), stream, e);
+            dev_offk_gen = grid.offsets_gen;
+        }
+
+        // GPU cell binning & deterministic CUB radix sort
+        const int ncells = nc_eff[0] * nc_eff[1] * nc_eff[2];
+        BoxParams bp{};
+        for (int d = 0; d < 3; d++) {
+            bp.orig_ang[d] = orig_eff[d] * AU_TO_ANG;
+            bp.nc[d] = nc_eff[d];
+            bp.periodic[d] = periodic_in[d];
+        }
+        for (int k = 0; k < 9; k++) { bp.inv[k] = inv_eff[k]; bp.cellvec[k] = grid.cellvec[k]; }
+
+        st.pos_u.reserve(nn, e);
+        d_cxyz_u.reserve(3 * nn, e);
+        d_cid_in.reserve(nn, e);
+        d_idx_in.reserve(nn, e);
+        d_cell_count.reserve(static_cast<size_t>(ncells) + 1, e);
+        cell_start.reserve(static_cast<size_t>(ncells) + 1, e);
+        cuda_check(cudaMemsetAsync(d_cell_count.p, 0, (static_cast<size_t>(ncells) + 1) * sizeof(int), stream),
+                   "cudaMemsetAsync d_cell_count", e);
+        if (io.pos_fp32)
+            kangd3_kernel_bin_atoms<R, true><<<blocks, threads, 0, stream>>>(
+                n, io.d_pos, io.pos_stride_atom, io.pos_stride_comp, io.d_types, io.type_offset,
+                d_type_map.p, nt_user, bp, d_cid_in.p, d_idx_in.p, st.pos_u.p, d_cxyz_u.p, d_cell_count.p, d_err.p);
+        else
+            kangd3_kernel_bin_atoms<R, false><<<blocks, threads, 0, stream>>>(
+                n, io.d_pos, io.pos_stride_atom, io.pos_stride_comp, io.d_types, io.type_offset,
+                d_type_map.p, nt_user, bp, d_cid_in.p, d_idx_in.p, st.pos_u.p, d_cxyz_u.p, d_cell_count.p, d_err.p);
+        cuda_check(cudaGetLastError(), "launch of kangd3_kernel_bin_atoms", e);
+
+        const int *d_ord_ptr = nullptr;
+        const Pos4<R> *d_pos_use = st.pos_u.p;
+        const int *d_cxyz_use = d_cxyz_u.p;
+        if (ncells == 1) {
+            kangd3_kernel_set_cs1<<<1, 1, 0, stream>>>(n, cell_start.p);
+            cuda_check(cudaGetLastError(), "launch of kangd3_kernel_set_cs1", e);
+        } else {
+            st.pos.reserve(nn, e);
+            cxyz.reserve(3 * nn, e);
+            d_cid_out.reserve(nn, e);
+            d_order.reserve(nn, e);
+            int end_bit = 0;
+            unsigned int max_c = static_cast<unsigned int>(ncells - 1);
+            while (max_c > 0) { end_bit++; max_c >>= 1; }
+            if (end_bit == 0) end_bit = 1;
+            size_t scan_bytes = 0, sort_bytes = 0;
+            cuda_check(cub::DeviceScan::ExclusiveSum(nullptr, scan_bytes, d_cell_count.p, cell_start.p, ncells + 1, stream),
+                       "CUB Scan size", e);
+            cuda_check(cub::DeviceRadixSort::SortPairs(nullptr, sort_bytes, d_cid_in.p, d_cid_out.p,
+                                                       d_idx_in.p, d_order.p, n, 0, end_bit, stream),
+                       "CUB RadixSort size", e);
+            d_cub_temp.reserve(std::max<size_t>(std::max(scan_bytes, sort_bytes), 16), e);
+            size_t tb = d_cub_temp.cap;
+            cuda_check(cub::DeviceScan::ExclusiveSum(d_cub_temp.p, tb, d_cell_count.p, cell_start.p, ncells + 1, stream),
+                       "CUB Scan", e);
+            tb = d_cub_temp.cap;
+            cuda_check(cub::DeviceRadixSort::SortPairs(d_cub_temp.p, tb, d_cid_in.p, d_cid_out.p,
+                                                       d_idx_in.p, d_order.p, n, 0, end_bit, stream),
+                       "CUB RadixSort", e);
+            kangd3_kernel_gather_sorted<R><<<blocks, threads, 0, stream>>>(
+                n, d_order.p, st.pos_u.p, d_cxyz_u.p, st.pos.p, cxyz.p);
+            cuda_check(cudaGetLastError(), "launch of kangd3_kernel_gather_sorted", e);
+            d_ord_ptr = d_order.p;
+            d_pos_use = st.pos.p;
+            d_cxyz_use = cxyz.p;
+        }
+        auto t1 = clock::now();
+        auto t2 = t1;
+
+        // Allocate workspace buffers
+        st.cn.reserve(nn, e);
+        st.p.reserve(nn * MAXC, e);
+        st.dp.reserve(nn * MAXC, e);
+        st.G.reserve(nn * nt * MAXC, e);
+        st.dc6i.reserve(nn, e);
+        f.reserve(3 * nn, e);
+        if (need_ev) ev.reserve(7 * nn, e);
+
+        // Analytic xrel bounds (SSOT, zero D2H sync for 3D periodic pruning)
+        double blo_d[3], bhi_d[3];
+        cell_xrel_bounds(grid.cellvec, blo_d, bhi_d);
+
+        View<R> v;
+        v.n = n;
+        v.nt = nt;
+        for (int d = 0; d < 3; d++) {
+            v.nc[d] = nc_eff[d];
+            v.periodic[d] = periodic_in[d];
+            v.blo[d] = static_cast<R>(blo_d[d]);
+            v.bhi[d] = static_cast<R>(bhi_d[d]);
+        }
+        v.damping = dmp.type;
+        v.bz6 = (dmp.type == DAMP_ZEROM) ? static_cast<R>(dmp.beta / dmp.a1) : static_cast<R>(0);
+        v.bz8 = (dmp.type == DAMP_ZEROM) ? static_cast<R>(dmp.beta / dmp.a2) : static_cast<R>(0);
+        v.rthr = static_cast<R>(rthr);
+        v.cnthr = static_cast<R>(cnthr);
+        v.s6 = static_cast<R>(dmp.s6);
+        v.atm = atm;
+        v.rthr3 = static_cast<R>(rthr3);
+        v.s9 = static_cast<R>(1.0);
+        if (atm && !(rthr3 > 0.0 && rthr3 <= cnthr)) on_error("ATM cutoff must be positive and not larger than the CN cutoff");
+        v.noff_cn = static_cast<int>(grid.offk_cn.size() / 3);
+        v.noff_vdw = static_cast<int>(grid.offk_vdw.size() / 3);
+        v.pos = d_pos_use; v.cxyz = d_cxyz_use; v.cell_start = cell_start.p;
+        v.offk_cn = offk_cn.p; v.offd_cn = st.offd_cn.p; v.offk_vdw = offk_vdw.p; v.offd_vdw = st.offd_vdw.p;
+        v.rcov = st.rcov.p; v.pairpar = st.pairpar.p; v.r0ab = st.r0ab.p; v.r0c = st.r0c.p;
+        v.c6ref = c6ref.p; v.cnref = cnref.p; v.mxc = mxc.p;
+        v.cn = st.cn.p; v.p = st.p.p; v.dp = st.dp.p; v.G = st.G.p; v.dc6i = st.dc6i.p;
+        v.f = f.p; v.ev = need_ev ? ev.p : nullptr;
+
+        tpa_used = choose_tpa(n, v.noff_vdw);
+        const bool autok = kernel_mode == 2 && tpa_fixed == 0;
+        const bool measuring = autok && (tuned_tpa == 0 || pt_left > 0 || mb_left > 0);
+        const bool allow_fast = fast_math && dmp.type == DAMP_BJ && (std::is_same<R, double>::value || rthr <= 2.5e5);
+        const int vdw_opt = (allow_fast ? VDW_OPT_FAST : 0) | (prune_now() ? VDW_OPT_PRUNE : 0) |
+                            (need_ev ? 0 : VDW_OPT_NOEV);
+        v.prune_cn = (vdw_opt & VDW_OPT_PRUNE) ? 1 : 0;
+
+        // Non-blocking async monitor check before reusing ev0/ev1 in steady-state
+        bool record_ev_now = false;
+        if (autok && (measuring || retune)) {
+            if (!ev0) {
+                cudaEvent_t tmp = nullptr;
+                cuda_check(cudaEventCreate(&tmp), "cudaEventCreate", e);
+                ev0 = tmp;
+            }
+            if (!ev1) {
+                cudaEvent_t tmp = nullptr;
+                cuda_check(cudaEventCreate(&tmp), "cudaEventCreate", e);
+                ev1 = tmp;
+            }
+            if (measuring) {
+                mon_pending = false;
+                record_ev_now = true;
+            } else if (mon_pending) {
+                const cudaError_t q = cudaEventQuery(ev1);
+                if (q == cudaSuccess) {
+                    float ms_prev = 0.0f;
+                    cuda_check(cudaEventElapsedTime(&ms_prev, ev0, ev1), "cudaEventElapsedTime", e);
+                    const int prev_ev = mon_pending_ev;
+                    mon_pending = false;
+                    monitor(ms_prev, prev_ev);
+                } else if (q != cudaErrorNotReady) {
+                    cuda_check(q, "cudaEventQuery", e);
+                }
+            }
+            if (!measuring && retune && !mon_pending) record_ev_now = true;
+        }
+        if (record_ev_now) cuda_check(cudaEventRecord(ev0, stream), "cudaEventRecord", e);
+
+        const bool big = tpa_used > KANGD3_BLOCK;
+        const int gb = big ? KANGD3_BLOCK_BIG : KANGD3_BLOCK;
+        const int gblocks = (n + gb / tpa_used - 1) / (gb / tpa_used);
+
+        KANGD3_LAUNCH_CN_S(1, stream);
+        cuda_check(cudaGetLastError(), "launch of kangd3_kernel_cn", e);
+        if (timing) cuda_check(cudaStreamSynchronize(stream), "kangd3_kernel_cn", e);
+        auto t3 = clock::now();
+        auto t4 = t3;
+
+        switch (vdw_opt) {
+            case 1: KANGD3_LAUNCH_VDW_S(1, stream); break;
+            case 2: KANGD3_LAUNCH_VDW_S(2, stream); break;
+            case 3: KANGD3_LAUNCH_VDW_S(3, stream); break;
+            case 4: KANGD3_LAUNCH_VDW_S(4, stream); break;
+            case 5: KANGD3_LAUNCH_VDW_S(5, stream); break;
+            case 6: KANGD3_LAUNCH_VDW_S(6, stream); break;
+            case 7: KANGD3_LAUNCH_VDW_S(7, stream); break;
+            default: KANGD3_LAUNCH_VDW_S(0, stream);
+        }
+        cuda_check(cudaGetLastError(), "launch of kangd3_kernel_vdw", e);
+        if (timing) cuda_check(cudaStreamSynchronize(stream), "kangd3_kernel_vdw", e);
+        auto t5 = clock::now();
+
+        t_atm_call = 0.0;
+        if (atm) {
+            atm_maxcnt.reserve(1, e);
+            h_atm_cap.resize(1, true, e);
+            cuda_check(cudaMemsetAsync(atm_maxcnt.p, 0, sizeof(unsigned long long), stream), "cudaMemsetAsync atm_maxcnt", e);
+            kangd3_kernel_atm_count<R><<<blocks, threads, 0, stream>>>(v, atm_maxcnt.p);
+            cuda_check(cudaGetLastError(), "launch of kangd3_kernel_atm_count", e);
+            atm_maxcnt.download_async(h_atm_cap.p, 1, stream, e);
+            cuda_check(cudaStreamSynchronize(stream), "atm_maxcnt sync", e);
+            const unsigned long long cap64 = h_atm_cap[0];
+            const size_t max_bytes = static_cast<size_t>(2) << 30;
+            const unsigned long long max_cap = std::min<unsigned long long>(
+                static_cast<unsigned long long>(INT_MAX),
+                static_cast<unsigned long long>(max_bytes / sizeof(AtmNb<R>)));
+            if (cap64 > max_cap) e("ATM single-block neighbor list exceeds 2 GiB cap");
+            const int cap = std::max<int>(static_cast<int>(cap64), 1);
+            atm_cap_last = cap;
+            size_t nblk = std::min<size_t>(nn, 8 * static_cast<size_t>(gpu_sms));
+            const size_t per = static_cast<size_t>(cap) * sizeof(AtmNb<R>);
+            while (nblk > 1 && nblk * per > max_bytes) nblk /= 2;
+            const size_t need = nblk * static_cast<size_t>(cap);
+            if (need > st.atm_list.cap) {
+                const size_t max_el = max_bytes / sizeof(AtmNb<R>);
+                const size_t want = std::min(max_el, need + need / 8 + nblk * 16);
+                st.atm_list.reserve_exact(std::max(need, want), e);
+            }
+            if (need_ev) kangd3_kernel_atm<R, 0><<<static_cast<int>(nblk), KANGD3_ATM_B, 0, stream>>>(v, st.atm_list.p, cap);
+            else kangd3_kernel_atm<R, 1><<<static_cast<int>(nblk), KANGD3_ATM_B, 0, stream>>>(v, st.atm_list.p, cap);
+            cuda_check(cudaGetLastError(), "launch of kangd3_kernel_atm", e);
+            if (timing) {
+                cuda_check(cudaStreamSynchronize(stream), "kangd3_kernel_atm", e);
+                t_atm_call = std::chrono::duration<double>(clock::now() - t5).count();
+            }
+        }
+
+        if (need_ev) { KANGD3_LAUNCH_CNF_S(0, stream); } else { KANGD3_LAUNCH_CNF_S(1, stream); }
+        cuda_check(cudaGetLastError(), "launch of kangd3_kernel_cnforce", e);
+        if (record_ev_now) cuda_check(cudaEventRecord(ev1, stream), "cudaEventRecord", e);
+        if (timing) cuda_check(cudaStreamSynchronize(stream), "kangd3_kernel_cnforce", e);
+        auto t6 = clock::now();
+
+#undef KANGD3_LAUNCH_CN_S
+#undef KANGD3_LAUNCH_VDW_S
+#undef KANGD3_LAUNCH_CNF_S
+
+        // Scatter forces / per-atom energy / per-atom virial directly into caller device buffers
+        double *d_e_dev = (!need_ev && io.ev_on_device) ? static_cast<double *>(io.out_energy) : nullptr;
+        double *d_v_dev = (!need_ev && io.ev_on_device) ? static_cast<double *>(io.out_virial) : nullptr;
+#define KANGD3_SCATTER(FP32, ACC, NEV) \
+    kangd3_kernel_scatter_outputs<FP32, ACC, NEV><<<blocks, threads, 0, stream>>>( \
+        n, d_ord_ptr, f.p, need_ev ? ev.p : nullptr, io.d_forces, io.force_stride_atom, io.force_stride_comp, \
+        io.d_atom_energy, io.d_atom_virial, io.vatom_stride_atom, io.vatom_stride_comp, d_e_dev, d_v_dev, d_err.p)
+        if (need_ev) {
+            if (io.force_fp32) {
+                if (io.accumulate) KANGD3_SCATTER(true, true, true);
+                else KANGD3_SCATTER(true, false, true);
+            } else {
+                if (io.accumulate) KANGD3_SCATTER(false, true, true);
+                else KANGD3_SCATTER(false, false, true);
+            }
+        } else {
+            if (io.force_fp32) {
+                if (io.accumulate) KANGD3_SCATTER(true, true, false);
+                else KANGD3_SCATTER(true, false, false);
+            } else {
+                if (io.accumulate) KANGD3_SCATTER(false, true, false);
+                else KANGD3_SCATTER(false, false, false);
+            }
+        }
+#undef KANGD3_SCATTER
+        cuda_check(cudaGetLastError(), "launch of kangd3_kernel_scatter_outputs", e);
+
+        const bool want_global_ev = need_ev && (io.out_energy || io.out_virial);
+        if (want_global_ev) {
+            const int rblk = std::min(1024, (n + 255) / 256);
+            d_ev_part.reserve(static_cast<size_t>(rblk) * 7, e);
+            d_ev_out.reserve(8, e);
+            double *e_ptr_dev = io.ev_on_device ? static_cast<double *>(io.out_energy) : nullptr;
+            double *v_ptr_dev = io.ev_on_device ? static_cast<double *>(io.out_virial) : nullptr;
+            kangd3_kernel_reduce_ev_p1<<<rblk, 256, 0, stream>>>(n, ev.p, d_ev_part.p);
+            cuda_check(cudaGetLastError(), "launch of kangd3_kernel_reduce_ev_p1", e);
+            kangd3_kernel_reduce_ev_p2<<<1, 256, 0, stream>>>(rblk, d_ev_part.p, d_err.p, d_ev_out.p,
+                                                             e_ptr_dev, v_ptr_dev, io.accumulate);
+            cuda_check(cudaGetLastError(), "launch of kangd3_kernel_reduce_ev_p2", e);
+            if (!io.ev_on_device) {
+                h_ev_ret.resize(8, true, e);
+                d_ev_out.download_async(h_ev_ret.p, 8, stream, e);
+                cuda_check(cudaStreamSynchronize(stream), "global ev download sync", e);
+                if (h_ev_ret[7] == 1.0) e("non-finite atom position or out-of-range atom type");
+                if (h_ev_ret[7] != 0.0) e("non-finite energy, force or virial (overlapping atoms?)");
+                if (io.out_energy) {
+                    if (io.accumulate) *static_cast<double *>(io.out_energy) += h_ev_ret[0];
+                    else *static_cast<double *>(io.out_energy) = h_ev_ret[0];
+                }
+                if (io.out_virial) {
+                    double *hv = static_cast<double *>(io.out_virial);
+                    for (int c = 0; c < 6; c++) {
+                        if (io.accumulate) hv[c] += h_ev_ret[1 + c];
+                        else hv[c] = h_ev_ret[1 + c];
+                    }
+                }
+            } else if (io.sync_check) {
+                h_err_ret.resize(1, true, e);
+                d_err.download_async(h_err_ret.p, 1, stream, e);
+                cuda_check(cudaStreamSynchronize(stream), "device error check sync", e);
+                if (h_err_ret[0] == 1) e("non-finite atom position or out-of-range atom type");
+                if (h_err_ret[0] != 0) e("non-finite energy, force or virial (overlapping atoms?)");
+            }
+        } else {
+            if (!need_ev && !io.ev_on_device && !io.accumulate) {
+                if (io.out_energy) *static_cast<double *>(io.out_energy) = std::nan("");
+                if (io.out_virial) {
+                    double *hv = static_cast<double *>(io.out_virial);
+                    for (int c = 0; c < 6; c++) hv[c] = std::nan("");
+                }
+            }
+            if (io.sync_check) {
+                h_err_ret.resize(1, true, e);
+                d_err.download_async(h_err_ret.p, 1, stream, e);
+                cuda_check(cudaStreamSynchronize(stream), "device error check sync", e);
+                if (h_err_ret[0] == 1) e("non-finite atom position or out-of-range atom type");
+                if (h_err_ret[0] != 0) e("non-finite energy, force or virial (overlapping atoms?)");
+            }
+        }
+        auto t7 = clock::now();
+
+        if (record_ev_now) {
+            const int cur_ev = need_ev ? 1 : 0;
+            if (measuring) {
+                cuda_check(cudaEventSynchronize(ev1), "cudaEventSynchronize", e);
+                float ms = 0.0f;
+                cuda_check(cudaEventElapsedTime(&ms, ev0, ev1), "cudaEventElapsedTime", e);
+                record_trial(ms, cur_ev);
+            } else {
+                mon_pending = true;
+                mon_pending_ev = cur_ev;
+            }
         }
         if (dev_mem_used_mib < 0) {
             size_t fr = 0, tot = 0;

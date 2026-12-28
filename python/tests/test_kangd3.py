@@ -562,6 +562,227 @@ def run_suite(device="gpu"):
         report("B2 ATM skips wfac=0.20 (>= 0.25*wbase)", 0.0 if d_atm_auto.cell_width >= 0.25 * wbase_rc - 1e-6 else 1.0, 0.5)
         report("B2 fp64 auto matches thread |dF|", np.abs(r_b2_64["forces"] - ref_b3["forces"]).max(), 1e-10)
 
+        # S3 / S4: PyTorch CUDA zero-copy compute_torch checks (skipped cleanly when torch/CUDA unavailable)
+        try:
+            import torch  # noqa: PLC0415
+            has_cuda_torch = bool(torch.cuda.is_available())
+        except ImportError:
+            torch = None
+            has_cuda_torch = False
+        if not has_cuda_torch:
+            print("PyTorch CUDA not available: compute_torch checks skipped")
+        else:
+            print("S3 / S4 PyTorch CUDA zero-copy checks")
+            for name_t, (nums_t, pos_t, cell_t, pbc_loop) in [
+                ("triclinic_small", struct_triclinic_small()),
+                ("interface_ppp", struct_interface(True)),
+                ("interface_ppf", struct_interface(False)),
+            ]:
+                for prec_t, tol_t in (("fp64", 1e-13), ("fp32", 1e-6)):
+                    # triclinic_small (32 FCC Al in 8.1 A tilted box) has ~1e4 force cancellation under 1-ULP FMA differences
+                    tol_f_t = 1e-11 if (prec_t == "fp64" and name_t == "triclinic_small") else tol_t
+                    d_ref_t = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision=prec_t, kernel="thread", device="gpu")
+                    d_pt_t = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision=prec_t, kernel="thread", device="gpu")
+                    ref_t = d_ref_t.compute(nums_t, pos_t, cell_t, pbc_loop, atom_energies=True)
+                    nums_g = torch.as_tensor(nums_t, dtype=torch.int32, device="cuda")
+                    pos_g = torch.as_tensor(pos_t, dtype=torch.float64, device="cuda")
+                    pt_t = d_pt_t.compute_torch(nums_g, pos_g, cell_t, pbc_loop, atom_energies=True)
+                    torch.cuda.synchronize()
+                    is_gpu = pt_t["forces"].is_cuda and pt_t["energy"].is_cuda and pt_t["virial"].is_cuda
+                    report(f"torch {name_t} {prec_t} outputs on CUDA", 0.0 if is_gpu else 1.0, 0.5)
+                    report(f"torch {name_t} {prec_t} |dE|/|E|", abs(pt_t["energy"].item() - ref_t["energy"]) / abs(ref_t["energy"]), tol_t)
+                    report(f"torch {name_t} {prec_t} max |dF|", float(np.abs(pt_t["forces"].cpu().numpy() - ref_t["forces"]).max()) / float(np.abs(ref_t["forces"]).max()), tol_f_t)
+                    report(f"torch {name_t} {prec_t} max |dW|", float(np.abs(pt_t["virial"].cpu().numpy() - ref_t["virial"]).max()) / float(np.abs(ref_t["virial"]).max()), tol_t)
+                    report(f"torch {name_t} {prec_t} max |dAE|", float(np.abs(pt_t["energies"].cpu().numpy() - ref_t["energies"]).max()) / float(np.abs(ref_t["energies"]).max()), tol_t)
+                    if all(pbc_loop):
+                        report(f"torch {name_t} {prec_t} max |dStress|", float(np.abs(pt_t["stress"].cpu().numpy() - ref_t["stress"]).max()) / float(np.abs(ref_t["stress"]).max()), tol_t)
+
+            # Single-cell (ncells == 1) vs multi-cell (ncells > 1)
+            n_tc, p_tc, c_tc, pbc_tc = struct_triclinic_small()
+            nums_tc_g = torch.as_tensor(n_tc, dtype=torch.int32, device="cuda")
+            pos_tc_g = torch.as_tensor(p_tc, dtype=torch.float64, device="cuda")
+            for cw_tc in (1000.0, 8.0):
+                r_ref_cw = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", kernel="thread", cell_width=cw_tc, device="gpu").compute(n_tc, p_tc, c_tc, pbc_tc)
+                r_pt_cw = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", kernel="thread", cell_width=cw_tc, device="gpu").compute_torch(nums_tc_g, pos_tc_g, c_tc, pbc_tc)
+                torch.cuda.synchronize()
+                report(f"torch cw={cw_tc:.0f} |dF|/|F|", float(np.abs(r_pt_cw["forces"].cpu().numpy() - r_ref_cw["forces"]).max()) / float(np.abs(r_ref_cw["forces"]).max()), 1e-11)
+
+            # float32 positions & float32 out_forces, plus mixed fp64 pos -> fp32 out_forces
+            r_ref_32 = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp32", kernel="thread", device="gpu").compute(n_tc, p_tc, c_tc, pbc_tc)
+            pos_tc_f32 = pos_tc_g.float()
+            out_f32 = torch.empty((len(n_tc), 3), dtype=torch.float32, device="cuda")
+            r_pt_f32 = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp32", kernel="thread", device="gpu").compute_torch(nums_tc_g, pos_tc_f32, c_tc, pbc_tc, out_forces=out_f32)
+            torch.cuda.synchronize()
+            report("torch fp32 pos+forces max |dF|/|F|", float(np.abs(r_pt_f32["forces"].cpu().numpy() - r_ref_32["forces"]).max()) / float(np.abs(r_ref_32["forces"]).max()), 1e-5)
+            out_mix32 = torch.empty((len(n_tc), 3), dtype=torch.float32, device="cuda")
+            r_pt_mix32 = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", kernel="thread", device="gpu").compute_torch(nums_tc_g, pos_tc_g, c_tc, pbc_tc, out_forces=out_mix32)
+            r_ref_64 = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", kernel="thread", device="gpu").compute(n_tc, p_tc, c_tc, pbc_tc)
+            torch.cuda.synchronize()
+            report("torch fp64 pos + fp32 forces max |dF|/|F|", float(np.abs(r_pt_mix32["forces"].cpu().numpy() - r_ref_64["forces"]).max()) / float(np.abs(r_ref_64["forces"]).max()), 1e-6)
+
+            # Non-contiguous strided slice and LayoutLeft (column-major) positions + out_forces
+            pos_padded = torch.zeros((len(n_tc), 6), dtype=torch.float64, device="cuda")
+            pos_padded[:, ::2] = pos_tc_g
+            pos_strided = pos_padded[:, ::2]
+            out_ll = torch.empty((3, len(n_tc)), dtype=torch.float64, device="cuda").t()
+            assert out_ll.stride(0) == 1 and out_ll.stride(1) == len(n_tc)
+            r_pt_str = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", kernel="thread", device="gpu").compute_torch(nums_tc_g, pos_strided, c_tc, pbc_tc, out_forces=out_ll)
+            torch.cuda.synchronize()
+            report("torch strided pos + LayoutLeft out_forces", float(np.abs(r_pt_str["forces"].cpu().numpy() - r_ref_64["forces"]).max()) / float(np.abs(r_ref_64["forces"]).max()), 1e-11)
+            pos_ll = pos_tc_g.t().contiguous().t()
+            assert pos_ll.stride(0) == 1 and pos_ll.stride(1) == len(n_tc)
+            r_pt_ll = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", kernel="thread", device="gpu").compute_torch(nums_tc_g, pos_ll, c_tc, pbc_tc)
+            torch.cuda.synchronize()
+            report("torch LayoutLeft pos max |dF|/|F|", float(np.abs(r_pt_ll["forces"].cpu().numpy() - r_ref_64["forces"]).max()) / float(np.abs(r_ref_64["forces"]).max()), 1e-11)
+
+            # Accumulate mode (+=)
+            out_acc = torch.full((len(n_tc), 3), 1.5, dtype=torch.float64, device="cuda")
+            D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", kernel="thread", device="gpu").compute_torch(nums_tc_g, pos_tc_g, c_tc, pbc_tc, out_forces=out_acc, accumulate=True)
+            torch.cuda.synchronize()
+            report("torch accumulate (+=1.5) max |dF|/|F|", float(np.abs((out_acc.cpu().numpy() - 1.5) - r_ref_64["forces"]).max()) / float(np.abs(r_ref_64["forces"]).max()), 1e-11)
+
+            # Forces-only (energy=False, async no-D2H path)
+            d_pt_nf = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", kernel="thread", device="gpu")
+            r_pt_nf = d_pt_nf.compute_torch(nums_tc_g, pos_tc_g, c_tc, pbc_tc, energy=False)
+            torch.cuda.synchronize()
+            report("torch energy=False forces match", float(np.abs(r_pt_nf["forces"].cpu().numpy() - r_ref_64["forces"]).max()) / float(np.abs(r_ref_64["forces"]).max()), 1e-11)
+            report("torch energy=False energy/virial NaN", 0.0 if (torch.isnan(r_pt_nf["energy"]).item() and torch.isnan(r_pt_nf["virial"]).all().item()) else 1.0, 0.5)
+
+            # ATM three-body (fp64 and fp32)
+            for prec_a, tol_a in (("fp64", 1e-11), ("fp32", 1e-5)):
+                r_ref_a = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision=prec_a, kernel="block", atm=True, rcut3=10.0, device="gpu").compute(n_tc, p_tc, c_tc, pbc_tc)
+                r_pt_a = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision=prec_a, kernel="block", atm=True, rcut3=10.0, device="gpu").compute_torch(nums_tc_g, pos_tc_g, c_tc, pbc_tc)
+                torch.cuda.synchronize()
+                report(f"torch ATM {prec_a} |dE|/|E|", abs(r_pt_a["energy"].item() - r_ref_a["energy"]) / abs(r_ref_a["energy"]), tol_a)
+                report(f"torch ATM {prec_a} max |dF|/|F|", float(np.abs(r_pt_a["forces"].cpu().numpy() - r_ref_a["forces"]).max()) / float(np.abs(r_ref_a["forces"]).max()), tol_a)
+
+            # Non-periodic cell=None + B6 offsets_gen stability
+            b6_np_pos_g = torch.as_tensor(b6_base_pos, dtype=torch.float64, device="cuda")
+            b6_np_num_g = torch.as_tensor(b6_nums, dtype=torch.int32, device="cuda")
+            d_pt_np = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", kernel="thread", device="gpu")
+            d_pt_np.set_elements([6, 1, 8])
+            r_pt_np0 = d_pt_np.compute_torch(b6_np_num_g, b6_np_pos_g, cell=None, pbc=False)
+            g_pt0 = d_pt_np.offsets_gen
+            g_pt = torch.Generator(device="cuda").manual_seed(7)
+            for _ in range(10):
+                noise_pt = (torch.rand(b6_np_pos_g.shape, dtype=torch.float64, device="cuda", generator=g_pt) - 0.5) * 0.1
+                b6_np_step = b6_np_pos_g + noise_pt
+                r_pt_np = d_pt_np.compute_torch(b6_np_num_g, b6_np_step, cell=None, pbc=False)
+            r_np_ref = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", kernel="thread", device="gpu").compute(b6_nums, b6_np_step.cpu().numpy(), b6_ref_cell, [True, True, True])
+            report("torch non-periodic offsets_gen stable", 0.0 if d_pt_np.offsets_gen == g_pt0 else 1.0, 0.5)
+            report("torch non-periodic cell=None matches ref |dF|", float(np.abs(r_pt_np["forces"].cpu().numpy() - r_np_ref["forces"]).max()), 1e-12)
+            assert torch.isfinite(r_pt_np0["energy"]).item()
+
+            # Empty tensor n=0 (both energy=True and energy=False)
+            d_pt_empty = D3("bj", "pbe", precision="fp64", device="gpu")
+            e0_z = torch.empty((0,), dtype=torch.int32, device="cuda")
+            e0_p = torch.empty((0, 3), dtype=torch.float64, device="cuda")
+            r_pt_e0 = d_pt_empty.compute_torch(e0_z, e0_p, c_tc, pbc_tc)
+            report("torch n=0 empty tensor ok", 0.0 if (r_pt_e0["forces"].shape == (0, 3) and r_pt_e0["energy"].item() == 0.0) else 1.0, 0.5)
+            r_pt_e0_nf = d_pt_empty.compute_torch(e0_z, e0_p, c_tc, pbc_tc, energy=False)
+            report("torch n=0 energy=False returns NaN", 0.0 if (torch.isnan(r_pt_e0_nf["energy"]).item() and torch.isnan(r_pt_e0_nf["virial"]).all().item()) else 1.0, 0.5)
+
+            # kernel="auto" async monitor (cudaEventQuery) lifecycle over tuning + steady-state steps
+            d_pt_auto = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp32", kernel="auto", device="gpu")
+            for _ in range(300):
+                d_pt_auto.compute_torch(nums_tc_g, pos_tc_g, c_tc, pbc_tc, energy=False)
+                if not d_pt_auto.tuning:
+                    break
+            for _ in range(15):
+                r_pt_auto = d_pt_auto.compute_torch(nums_tc_g, pos_tc_g, c_tc, pbc_tc, energy=False)
+            torch.cuda.synchronize()
+            report("torch kernel=auto converges (energy=False)", 0.0 if not d_pt_auto.tuning else 1.0, 0.5)
+            report("torch kernel=auto matches fp64 |dF|/|F|", float(np.abs(r_pt_auto["forces"].cpu().numpy() - r_ref_64["forces"]).max()) / float(np.abs(r_ref_64["forces"]).max()), 1e-5)
+
+            # _torch_num_cache invalidation: in-place mutation, strided view aliasing, and GC reuse
+            d_pt_nc = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", kernel="thread", device="gpu")
+            z_mut = torch.tensor([6, 6, 1, 1], dtype=torch.int32, device="cuda")
+            e_mut1 = d_pt_nc.compute_torch(z_mut, pos_tc_g[:4], c_tc, pbc_tc)["energy"].item()
+            z_mut[0] = 8
+            e_mut2 = d_pt_nc.compute_torch(z_mut, pos_tc_g[:4], c_tc, pbc_tc)["energy"].item()
+            e_mut2_ref = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", kernel="thread", device="gpu").compute([8, 6, 1, 1], p_tc[:4], c_tc, pbc_tc)["energy"]
+            report("torch num_cache invalidates on in-place edit", 0.0 if (abs(e_mut1 - e_mut2) > 1e-6 and abs(e_mut2 - e_mut2_ref) < 1e-12) else 1.0, 0.5)
+            z_mat = torch.tensor([[6, 8], [1, 1]], dtype=torch.int32, device="cuda")
+            e_row = d_pt_nc.compute_torch(z_mat[0, :], pos_tc_g[:2], c_tc, pbc_tc)["energy"].item()
+            e_col = d_pt_nc.compute_torch(z_mat[:, 0], pos_tc_g[:2], c_tc, pbc_tc)["energy"].item()
+            e_col_ref = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", kernel="thread", device="gpu").compute([6, 1], p_tc[:2], c_tc, pbc_tc)["energy"]
+            report("torch num_cache distinguishes strided views", 0.0 if (abs(e_row - e_col) > 1e-6 and abs(e_col - e_col_ref) < 1e-12) else 1.0, 0.5)
+
+            # Direct C API check: KANGD3_DEV_TYPE_1BASED + d_atom_virial (LayoutRight & LayoutLeft)
+            d_pt_1b = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", kernel="thread", device="gpu")
+            d_pt_1b.set_elements(np.unique(n_tc))
+            z_1b_g = torch.as_tensor([d_pt_1b._type_of[int(z)] + 1 for z in n_tc], dtype=torch.int32, device="cuda")
+            f_1b_g = torch.empty((len(n_tc), 3), dtype=torch.float64, device="cuda")
+            v_1b_ll = torch.empty((6, len(n_tc)), dtype=torch.float64, device="cuda").t()
+            c_e_1b = ctypes.c_double(0.0)
+            c_w_1b = np.zeros(6, dtype=np.float64)
+            rc_1b = d_pt_1b._lib.kangd3_compute_device(
+                d_pt_1b._h, len(n_tc),
+                ctypes.c_void_p(int(pos_tc_g.data_ptr())), 3, 1,
+                ctypes.c_void_p(int(z_1b_g.data_ptr())),
+                np.ascontiguousarray(c_tc, dtype=np.float64), np.zeros(3, dtype=np.float64), np.array([1, 1, 1], dtype=np.int32),
+                ctypes.byref(c_e_1b),
+                ctypes.c_void_p(int(f_1b_g.data_ptr())), 3, 1,
+                c_w_1b.ctypes.data_as(ctypes.c_void_p),
+                None,
+                ctypes.c_void_p(int(v_1b_ll.data_ptr())), 1, len(n_tc),
+                1 << 3, None,  # KANGD3_DEV_TYPE_1BASED
+            )
+            assert rc_1b == 0
+            v_sum_1b = v_1b_ll.sum(dim=0).cpu().numpy()
+            report("C API TYPE_1BASED + LayoutLeft d_atom_virial", float(np.abs(v_sum_1b - r_ref_64["virial"]).max()) / float(np.abs(r_ref_64["virial"]).max()), 1e-12)
+            report("C API TYPE_1BASED host virial match", float(np.abs(c_w_1b - r_ref_64["virial"]).max()) / float(np.abs(r_ref_64["virial"]).max()), 1e-12)
+
+            # Fail-closed error checks
+            d_pt_chk = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", device="gpu")
+            for label_pt, fn_pt, exc_pt in [
+                ("CPU positions tensor", lambda: d_pt_chk.compute_torch(nums_tc_g, pos_tc_g.cpu(), c_tc, pbc_tc), ValueError),
+                ("requires_grad=True pos", lambda: d_pt_chk.compute_torch(nums_tc_g, pos_tc_g.clone().requires_grad_(True), c_tc, pbc_tc), ValueError),
+                ("accumulate without out_forces", lambda: d_pt_chk.compute_torch(nums_tc_g, pos_tc_g, c_tc, pbc_tc, accumulate=True), ValueError),
+                ("zero pos stride", lambda: d_pt_chk.compute_torch(nums_tc_g, pos_tc_g[:1].expand(len(n_tc), 3), c_tc, pbc_tc), ValueError),
+                ("CPU handle compute_torch", lambda: D3("bj", "pbe", device="cpu").compute_torch(nums_tc_g, pos_tc_g, c_tc, pbc_tc), RuntimeError),
+                ("NaN device position", lambda: d_pt_chk.compute_torch(nums_tc_g, torch.where(torch.arange(pos_tc_g.numel(), device="cuda").reshape(pos_tc_g.shape) == 0, torch.tensor(float("nan"), dtype=torch.float64, device="cuda"), pos_tc_g), c_tc, pbc_tc), RuntimeError),
+            ]:
+                try:
+                    fn_pt()
+                    bad_pt = False
+                except exc_pt:
+                    bad_pt = True
+                report(f"torch rejects {label_pt}", 0.0 if bad_pt else 1.0, 0.5)
+            d_pt_lock = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", device="gpu")
+            d_pt_lock.set_elements([6])
+            for lbl_lk, num_lk in [
+                ("CUDA unregistered", torch.tensor([6, 8], dtype=torch.int32, device="cuda")),
+                ("CPU unregistered", np.array([6, 8], dtype=np.int32)),
+            ]:
+                try:
+                    d_pt_lock.compute_torch(num_lk, pos_tc_g[:2], c_tc, pbc_tc)
+                    unreg_rej = False
+                except RuntimeError:
+                    unreg_rej = True
+                report(f"torch rejects {lbl_lk} after set_elements", 0.0 if unreg_rej else 1.0, 0.5)
+            pos_dup_g = pos_tc_g.clone()
+            pos_dup_g[1] = pos_dup_g[0]
+            try:
+                d_pt_chk.compute_torch(nums_tc_g, pos_dup_g, c_tc, pbc_tc)
+                dup_rej = False
+            except RuntimeError:
+                dup_rej = True
+            report("torch rejects coincident device atoms", 0.0 if dup_rej else 1.0, 0.5)
+
+            # Negative-stride / overlapping-stride check via direct C API
+            c_e_bad = ctypes.c_double(0.0)
+            rc_ov = d_pt_chk._lib.kangd3_compute_device(
+                d_pt_chk._h, len(n_tc),
+                ctypes.c_void_p(int(pos_tc_g.data_ptr())), 3, 1,
+                ctypes.c_void_p(int(torch.zeros(len(n_tc), dtype=torch.int32, device="cuda").data_ptr())),
+                np.ascontiguousarray(c_tc, dtype=np.float64), np.zeros(3, dtype=np.float64), np.array([1, 1, 1], dtype=np.int32),
+                ctypes.byref(c_e_bad),
+                ctypes.c_void_p(int(out_acc.data_ptr())), 2, 1,
+                None, None, None, 6, 1, 0, None,
+            )
+            report("C API device rejects overlapping force strides", 0.0 if rc_ov != 0 else 1.0, 0.5)
+
     # ASE KangD3Calculator check (when ASE is installed)
     if KangD3Calculator is not None:
         from ase import Atoms

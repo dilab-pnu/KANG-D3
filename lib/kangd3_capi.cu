@@ -201,6 +201,92 @@ int kangd3_compute(kangd3_calc *c, int n, const double *positions, const int *ty
     });
 }
 
+int kangd3_compute_device(
+    kangd3_calc *c, int n,
+    const void *d_positions, int pos_stride_atom, int pos_stride_comp,
+    const int *d_types,
+    const double *lattice, const double *origin, const int *pbc,
+    void *out_energy,
+    void *d_forces, int force_stride_atom, int force_stride_comp,
+    void *out_virial,
+    double *d_atom_energy,
+    double *d_atom_virial, int vatom_stride_atom, int vatom_stride_comp,
+    int flags, void *cuda_stream) {
+    return guarded(c, [&] {
+        constexpr int ALL_FLAGS = KANGD3_DEV_POS_FP32 | KANGD3_DEV_FORCE_FP32 | KANGD3_DEV_ACCUMULATE |
+                                  KANGD3_DEV_TYPE_1BASED | KANGD3_DEV_EV_ON_DEVICE | KANGD3_DEV_SYNC_CHECK;
+        if (flags & ~ALL_FLAGS) throw std::runtime_error("unknown flags in kangd3_compute_device");
+        if (n < 0 || (n > 0 && (!d_positions || !d_types))) throw std::runtime_error("no device atoms given");
+        if (!lattice || !origin || !pbc) throw std::runtime_error("lattice, origin and pbc are required");
+        if (n > 0 && (pos_stride_atom <= 0 || pos_stride_comp <= 0))
+            throw std::runtime_error("position strides must be positive");
+        if (n > 0 && d_forces) {
+            if (force_stride_atom <= 0 || force_stride_comp <= 0)
+                throw std::runtime_error("force strides must be positive");
+            if (n > 1) {
+                const bool ao_ok = (force_stride_atom >= 3 && force_stride_comp >= 1 &&
+                                    force_stride_atom >= 3LL * force_stride_comp);
+                const bool so_ok = (force_stride_comp >= n && force_stride_atom >= 1 &&
+                                    force_stride_comp >= static_cast<long long>(n) * force_stride_atom);
+                if (!ao_ok && !so_ok)
+                    throw std::runtime_error("overlapping force strides");
+            }
+        }
+        if (n > 0 && d_atom_virial) {
+            if (vatom_stride_atom <= 0 || vatom_stride_comp <= 0)
+                throw std::runtime_error("atom virial strides must be positive");
+            if (n > 1) {
+                const bool ao_ok = (vatom_stride_atom >= 6 && vatom_stride_comp >= 1 &&
+                                    vatom_stride_atom >= 6LL * vatom_stride_comp);
+                const bool so_ok = (vatom_stride_comp >= n && vatom_stride_atom >= 1 &&
+                                    vatom_stride_comp >= static_cast<long long>(n) * vatom_stride_atom);
+                if (!ao_ok && !so_ok)
+                    throw std::runtime_error("overlapping atom virial strides");
+            }
+        }
+        for (int d = 0; d < 3; d++) {
+            if (pbc[d] != 0 && pbc[d] != 1) throw std::runtime_error("pbc flags must be 0 or 1");
+            if (!std::isfinite(origin[d])) throw std::runtime_error("non-finite box origin");
+        }
+        for (int k = 0; k < 9; k++)
+            if (!std::isfinite(lattice[k])) throw std::runtime_error("non-finite lattice vector");
+        kangd3::Engine &g = c->eng;
+        if (!g.use_gpu) throw std::runtime_error("kangd3_compute_device requires GPU mode");
+        if (n > 0 && !c->device_ready) {
+            g.init_device();
+            c->device_ready = true;
+        }
+        if (g.atm) {
+            const double rn = std::sqrt(g.cnthr);
+            const double r = c->rcut3 > 0.0 ? c->rcut3 / kangd3::AU_TO_ANG : std::min(21.1670904 / kangd3::AU_TO_ANG, rn);
+            if (r >= rn && r <= rn * (1.0 + 1.0e-12)) g.rthr3 = g.cnthr;
+            else g.rthr3 = r * r;
+        }
+        kangd3::DeviceIO io;
+        io.d_pos = d_positions;
+        io.pos_stride_atom = pos_stride_atom;
+        io.pos_stride_comp = pos_stride_comp;
+        io.pos_fp32 = (flags & KANGD3_DEV_POS_FP32) != 0;
+        io.d_types = d_types;
+        io.type_offset = (flags & KANGD3_DEV_TYPE_1BASED) ? 1 : 0;
+        io.d_forces = d_forces;
+        io.force_stride_atom = force_stride_atom;
+        io.force_stride_comp = force_stride_comp;
+        io.force_fp32 = (flags & KANGD3_DEV_FORCE_FP32) != 0;
+        io.accumulate = (flags & KANGD3_DEV_ACCUMULATE) != 0;
+        io.out_energy = out_energy;
+        io.out_virial = out_virial;
+        io.ev_on_device = (flags & KANGD3_DEV_EV_ON_DEVICE) != 0;
+        io.d_atom_energy = d_atom_energy;
+        io.d_atom_virial = d_atom_virial;
+        io.vatom_stride_atom = vatom_stride_atom;
+        io.vatom_stride_comp = vatom_stride_comp;
+        io.sync_check = (flags & KANGD3_DEV_SYNC_CHECK) != 0;
+        io.stream = static_cast<cudaStream_t>(cuda_stream);
+        g.compute_device(n, io, lattice, origin, pbc);
+    });
+}
+
 int kangd3_threads_per_atom(const kangd3_calc *c) { return c ? c->eng.tpa_used : 0; }
 
 int kangd3_tuning(const kangd3_calc *c) { return (c && c->eng.tuning()) ? 1 : 0; }

@@ -17,6 +17,7 @@ GNU General Public License version 2. Author: Huiyeol Lee, polar2251@pusan.ac.kr
 import ctypes
 import os
 import sys
+import weakref
 from pathlib import Path
 
 import numpy as np
@@ -25,6 +26,12 @@ __version__ = "0.1.3"
 __all__ = ["D3", "KangD3Calculator", "load_library", "__version__"]
 
 _KERNELS = {"thread": 0, "block": 1, "auto": 2}
+_DEV_POS_FP32 = 1 << 0
+_DEV_FORCE_FP32 = 1 << 1
+_DEV_ACCUMULATE = 1 << 2
+_DEV_TYPE_1BASED = 1 << 3
+_DEV_EV_ON_DEVICE = 1 << 4
+_DEV_SYNC_CHECK = 1 << 5
 _lib = None
 
 
@@ -54,6 +61,20 @@ def _configure_lib(lib):
     lib.kangd3_set_elements.argtypes = [P, ctypes.c_int, ip]
     lib.kangd3_compute.argtypes = [P, ctypes.c_int, dp, ip, dp, dp, ip,
                                    ctypes.POINTER(ctypes.c_double), _OptDP, _OptDP, _OptDP]
+    if hasattr(lib, "kangd3_compute_device"):
+        lib.kangd3_compute_device.argtypes = [
+            P, ctypes.c_int,
+            P, ctypes.c_int, ctypes.c_int,
+            P,
+            dp, dp, ip,
+            P,
+            P, ctypes.c_int, ctypes.c_int,
+            P,
+            P,
+            P, ctypes.c_int, ctypes.c_int,
+            ctypes.c_int, P,
+        ]
+        lib.kangd3_compute_device.restype = ctypes.c_int
     lib.kangd3_threads_per_atom.argtypes = [P]
     if hasattr(lib, "kangd3_set_energy"):
         lib.kangd3_set_energy.argtypes = [P, ctypes.c_int]
@@ -221,6 +242,10 @@ class D3:
         self._elements = None
         self._type_of = None
         self._lut = None
+        self._elements_locked = False
+        self._torch_lut_cache = {}
+        self._torch_num_cache = None
+        self._torch_voigt_idx_cache = {}
 
     def __copy__(self):
         clone = D3(**self._init_kwargs)
@@ -267,7 +292,93 @@ class D3:
             for z, i in self._type_of.items():
                 lut[z] = i
             self._lut = lut
+            self._elements_locked = False
+            self._torch_lut_cache.clear()
+            self._torch_num_cache = None
         return np.ascontiguousarray(self._lut[raw], dtype=np.int32)
+
+    def set_elements(self, unique_numbers):
+        """Pre-register allowed atomic numbers (1..94) to avoid first-call D2H in compute_torch."""
+        raw = np.asarray(unique_numbers)
+        if raw.ndim != 1 or len(raw) == 0:
+            raise ValueError(f"unique_numbers must be a non-empty 1D sequence, got shape {raw.shape}")
+        if raw.dtype == np.bool_ or not np.issubdtype(raw.dtype, np.integer):
+            raise ValueError(f"atomic numbers must be integers, got dtype {raw.dtype}")
+        zmin, zmax = int(raw.min()), int(raw.max())
+        if zmin < 1 or zmax > 94:
+            raise ValueError(f"atomic number outside 1..94 ({zmin}..{zmax})")
+        elems = tuple(dict.fromkeys(int(z) for z in raw.tolist()))
+        self._check(self._lib.kangd3_set_elements(self._h, len(elems), np.asarray(elems, dtype=np.int32)))
+        self._elements = elems
+        self._type_of = {z: i for i, z in enumerate(elems)}
+        lut = np.full(95, -1, dtype=np.int32)
+        for z, i in self._type_of.items():
+            lut[z] = i
+        self._lut = lut
+        self._elements_locked = True
+        self._torch_lut_cache.clear()
+        self._torch_num_cache = None
+        return self
+
+    @staticmethod
+    def _box_device(cell, pbc):
+        """Compute (lattice, origin, pbc) on host without touching GPU atom positions."""
+        pbc_arr = np.asarray(pbc)
+        if pbc_arr.ndim == 0:
+            pbc_vals = np.repeat(pbc_arr.reshape(1), 3)
+        elif pbc_arr.shape == (3,):
+            pbc_vals = pbc_arr
+        else:
+            raise ValueError(f"pbc must be a bool or sequence of length 3, got shape {pbc_arr.shape}")
+        if pbc_vals.dtype == np.bool_:
+            pbcv = pbc_vals.copy()
+        elif np.issubdtype(pbc_vals.dtype, np.integer) and np.all((pbc_vals == 0) | (pbc_vals == 1)):
+            pbcv = pbc_vals.astype(bool)
+        else:
+            raise ValueError(f"pbc flags must be booleans or 0/1 integers, got {pbc_arr!r}")
+        if cell is None:
+            lat = np.zeros((3, 3), dtype=np.float64)
+        else:
+            lat = np.array(cell, dtype=np.float64)
+            if lat.shape != (3, 3):
+                raise ValueError(f"cell must have shape (3, 3), got {lat.shape}")
+            if not np.isfinite(lat).all():
+                raise ValueError("cell must contain only finite values")
+        if pbcv.any() and not pbcv.all():
+            per_idx = [d for d in range(3) if pbcv[d]]
+            non_idx = [d for d in range(3) if not pbcv[d]]
+            if any(np.linalg.norm(lat[d]) < 1e-8 for d in non_idx):
+                if len(per_idx) == 2:
+                    nrm = np.cross(lat[per_idx[0]], lat[per_idx[1]])
+                    nlen = np.linalg.norm(nrm)
+                    if nlen >= 1e-8 and np.linalg.norm(lat[non_idx[0]]) < 1e-8:
+                        lat[non_idx[0]] = nrm / nlen
+                elif len(per_idx) == 1:
+                    v0 = lat[per_idx[0]]
+                    v0n = np.linalg.norm(v0)
+                    if v0n >= 1e-8:
+                        a0, a1 = non_idx
+                        n0 = np.linalg.norm(lat[a0]) < 1e-8
+                        n1 = np.linalg.norm(lat[a1]) < 1e-8
+                        if n0 and n1:
+                            e0 = v0 / v0n
+                            trial = np.eye(3)[int(np.argmin(np.abs(e0)))]
+                            e1 = np.cross(e0, trial)
+                            e1 /= np.linalg.norm(e1)
+                            lat[a0] = e1
+                            lat[a1] = np.cross(e0, e1)
+                        elif n0 != n1:
+                            a_mis = a0 if n0 else a1
+                            a_sup = a1 if n0 else a0
+                            cross_v = np.cross(v0, lat[a_sup])
+                            cn = np.linalg.norm(cross_v)
+                            if cn >= 1e-8:
+                                lat[a_mis] = cross_v / cn
+        if abs(np.linalg.det(lat)) < 1e-8:
+            if pbcv.any():
+                raise ValueError("a periodic system needs a cell with non-zero volume")
+            return np.eye(3, dtype=np.float64), np.zeros(3, dtype=np.float64), pbcv
+        return lat, np.zeros(3, dtype=np.float64), pbcv
 
     @staticmethod
     def _box(positions, cell, pbc):
@@ -378,6 +489,192 @@ class D3:
             out["stress"] = -np.array([xx, yy, zz, yz, xz, xy]) / vol
         if atom_energies_on:
             out["energies"] = energies
+        return out
+
+    def compute_torch(self, numbers, positions, cell=None, pbc=False, atom_energies=False, energy=True,
+                      out_forces=None, accumulate=False, sync_check=None):
+        """Zero-copy PyTorch CUDA entry point (no host round-trip for GPU positions/forces).
+
+        positions: CUDA torch.Tensor of shape (n, 3), dtype float32 or float64, requires_grad=False.
+        numbers: 1D CUDA or CPU integer tensor/array of atomic numbers (1..94).
+        out_forces: optional preallocated CUDA torch.Tensor (n, 3), float32/float64, requires_grad=False.
+        accumulate: if True, add (+=) into out_forces (requires out_forces).
+        sync_check: synchronize and check GPU error flag even when energy=False (defaults to energy or atom_energies).
+        """
+        import torch  # noqa: PLC0415
+
+        if not hasattr(self._lib, "kangd3_compute_device"):
+            raise RuntimeError("loaded libkangd3 library is too old for compute_torch")
+        if self._init_kwargs["device"] != "gpu":
+            raise RuntimeError("compute_torch requires device='gpu'")
+        if not isinstance(positions, torch.Tensor) or not positions.is_cuda:
+            raise ValueError("positions must be a CUDA torch.Tensor")
+        if positions.ndim != 2 or positions.shape[1] != 3:
+            raise ValueError(f"positions must have shape (n, 3), got {tuple(positions.shape)}")
+        if positions.dtype not in (torch.float32, torch.float64):
+            raise ValueError(f"positions dtype must be float32 or float64, got {positions.dtype}")
+        if positions.requires_grad:
+            raise ValueError("positions must have requires_grad=False (analytic forces are returned directly)")
+        n = int(positions.shape[0])
+        p_s0, p_s1 = int(positions.stride(0)), int(positions.stride(1))
+        if n > 0 and (p_s0 <= 0 or p_s1 <= 0):
+            raise ValueError(f"positions strides must be positive, got ({p_s0}, {p_s1})")
+
+        accumulate_on = _parse_bool(accumulate, "accumulate")
+        energy_on = _parse_bool(energy, "energy")
+        atom_energies_on = _parse_bool(atom_energies, "atom_energies")
+        want = bool(energy_on or atom_energies_on)
+        do_sync_check = want if sync_check is None else _parse_bool(sync_check, "sync_check")
+
+        if out_forces is None:
+            if accumulate_on:
+                raise ValueError("accumulate=True requires out_forces")
+            forces = torch.empty((n, 3), dtype=positions.dtype, device=positions.device)
+        else:
+            if not isinstance(out_forces, torch.Tensor) or not out_forces.is_cuda:
+                raise ValueError("out_forces must be a CUDA torch.Tensor")
+            if out_forces.device != positions.device:
+                raise ValueError(f"out_forces must be on {positions.device}, got {out_forces.device}")
+            if out_forces.shape != (n, 3):
+                raise ValueError(f"out_forces must have shape ({n}, 3), got {tuple(out_forces.shape)}")
+            if out_forces.dtype not in (torch.float32, torch.float64):
+                raise ValueError(f"out_forces dtype must be float32 or float64, got {out_forces.dtype}")
+            if out_forces.requires_grad:
+                raise ValueError("out_forces must have requires_grad=False")
+            forces = out_forces
+        f_s0, f_s1 = int(forces.stride(0)), int(forces.stride(1))
+        if n > 0 and (f_s0 <= 0 or f_s1 <= 0):
+            raise ValueError(f"out_forces strides must be positive, got ({f_s0}, {f_s1})")
+        if n > 1 and not ((f_s0 >= 3 * f_s1) or (f_s1 >= n * f_s0)):
+            raise ValueError(f"out_forces strides overlap for n={n}: ({f_s0}, {f_s1})")
+
+        dev = positions.device
+        dev_idx = dev.index if dev.index is not None else torch.cuda.current_device()
+        lat, origin, pbcv = self._box_device(cell, pbc)
+
+        if n == 0:
+            if isinstance(numbers, torch.Tensor):
+                if numbers.ndim != 1 or int(numbers.shape[0]) != 0:
+                    raise ValueError(f"numbers must have shape (0,), got {tuple(numbers.shape)}")
+                if numbers.dtype == torch.bool or numbers.is_floating_point() or numbers.is_complex():
+                    raise ValueError(f"atomic numbers must be integers, got dtype {numbers.dtype}")
+                if numbers.device.type not in ("cpu", "cuda"):
+                    raise ValueError(f"numbers must be on CPU or CUDA, got {numbers.device}")
+            else:
+                num_arr = np.asarray(numbers)
+                if num_arr.ndim != 1 or len(num_arr) != 0:
+                    raise ValueError(f"numbers must have shape (0,), got {num_arr.shape}")
+            types_gpu = torch.empty((0,), dtype=torch.int32, device=dev)
+        elif isinstance(numbers, torch.Tensor) and numbers.is_cuda:
+            if numbers.ndim != 1 or int(numbers.shape[0]) != n:
+                raise ValueError(f"numbers must have shape ({n},), got {tuple(numbers.shape)}")
+            if numbers.dtype == torch.bool or numbers.is_floating_point() or numbers.is_complex():
+                raise ValueError(f"atomic numbers must be integers, got dtype {numbers.dtype}")
+            if numbers.stride(0) <= 0:
+                raise ValueError(f"numbers stride must be positive, got {int(numbers.stride(0))}")
+            num_key = (int(numbers.data_ptr()), int(numbers.stride(0)), numbers.dtype,
+                       int(getattr(numbers, "_version", -1)), n, dev_idx)
+            cached = self._torch_num_cache
+            if cached is not None and cached[0]() is numbers and cached[1] == num_key:
+                types_gpu = cached[2]
+            else:
+                if not self._elements_locked:
+                    uniq = torch.unique(numbers).cpu().tolist()
+                    if min(uniq) < 1 or max(uniq) > 94:
+                        raise ValueError(f"atomic number outside 1..94 ({min(uniq)}..{max(uniq)})")
+                    elems = tuple(int(z) for z in uniq)
+                    if elems != self._elements:
+                        self._check(self._lib.kangd3_set_elements(self._h, len(elems), np.asarray(elems, dtype=np.int32)))
+                        self._elements = elems
+                        self._type_of = {z: i for i, z in enumerate(elems)}
+                        lut_np = np.full(95, -1, dtype=np.int32)
+                        for z, i in self._type_of.items():
+                            lut_np[z] = i
+                        self._lut = lut_np
+                        self._torch_lut_cache.clear()
+                lut_gpu = self._torch_lut_cache.get(dev_idx)
+                if lut_gpu is None:
+                    lut_gpu = torch.as_tensor(self._lut, dtype=torch.int32, device=dev)
+                    self._torch_lut_cache[dev_idx] = lut_gpu
+                valid = (numbers >= 1) & (numbers <= 94)
+                types_gpu = torch.where(valid, lut_gpu[numbers.clamp(0, 94).long()], torch.tensor(-1, dtype=torch.int32, device=dev)).contiguous()
+                try:
+                    self._torch_num_cache = (weakref.ref(numbers), num_key, types_gpu)
+                except TypeError:
+                    self._torch_num_cache = None
+        else:
+            if isinstance(numbers, torch.Tensor):
+                if numbers.device.type != "cpu":
+                    raise ValueError(f"numbers must be on CPU or CUDA, got {numbers.device}")
+                nums_cpu = numbers.detach().numpy()
+            else:
+                nums_cpu = np.asarray(numbers)
+            if nums_cpu.ndim != 1 or len(nums_cpu) != n:
+                raise ValueError(f"numbers must have shape ({n},), got {nums_cpu.shape}")
+            if nums_cpu.dtype == np.bool_ or not np.issubdtype(nums_cpu.dtype, np.integer):
+                raise ValueError(f"atomic numbers must be integers, got dtype {nums_cpu.dtype}")
+            if self._elements_locked:
+                zmin, zmax = int(nums_cpu.min()), int(nums_cpu.max())
+                if zmin < 1 or zmax > 94:
+                    raise ValueError(f"atomic number outside 1..94 ({zmin}..{zmax})")
+                types_np = np.ascontiguousarray(self._lut[nums_cpu], dtype=np.int32)
+                if (types_np < 0).any():
+                    bad = int(nums_cpu[int(np.flatnonzero(types_np < 0)[0])])
+                    raise RuntimeError(f"element Z={bad} is not registered via set_elements()")
+            else:
+                types_np = self._types(nums_cpu)
+            types_gpu = torch.as_tensor(types_np, dtype=torch.int32, device=dev)
+
+        if getattr(self, "_energy_on", True) != want:
+            if not hasattr(self._lib, "kangd3_set_energy"):
+                raise RuntimeError("loaded libkangd3 library is too old for energy=False")
+            self._check(self._lib.kangd3_set_energy(self._h, int(want)))
+            self._energy_on = want
+
+        flags = _DEV_EV_ON_DEVICE
+        if positions.dtype == torch.float32:
+            flags |= _DEV_POS_FP32
+        if forces.dtype == torch.float32:
+            flags |= _DEV_FORCE_FP32
+        if accumulate_on:
+            flags |= _DEV_ACCUMULATE
+        if do_sync_check:
+            flags |= _DEV_SYNC_CHECK
+
+        energy_t = torch.empty((), dtype=torch.float64, device=dev)
+        virial_t = torch.empty((6,), dtype=torch.float64, device=dev)
+        energies_t = torch.empty((n,), dtype=torch.float64, device=dev) if atom_energies_on else None
+        if n == 0 and not want:
+            energy_t.fill_(float("nan"))
+            virial_t.fill_(float("nan"))
+
+        with torch.cuda.device(dev):
+            stream_ptr = ctypes.c_void_p(int(torch.cuda.current_stream(dev).cuda_stream))
+            self._check(self._lib.kangd3_compute_device(
+                self._h, n,
+                ctypes.c_void_p(int(positions.data_ptr())), p_s0, p_s1,
+                ctypes.c_void_p(int(types_gpu.data_ptr())),
+                np.ascontiguousarray(lat, dtype=np.float64),
+                np.ascontiguousarray(origin, dtype=np.float64),
+                pbcv.astype(np.int32),
+                ctypes.c_void_p(int(energy_t.data_ptr())),
+                ctypes.c_void_p(int(forces.data_ptr())), f_s0, f_s1,
+                ctypes.c_void_p(int(virial_t.data_ptr())),
+                ctypes.c_void_p(int(energies_t.data_ptr())) if energies_t is not None else None,
+                None, 6, 1,
+                flags, stream_ptr,
+            ))
+
+        out = {"energy": energy_t, "forces": forces, "virial": virial_t}
+        if pbcv.all():
+            vol = abs(float(np.linalg.det(lat)))
+            voigt_idx = self._torch_voigt_idx_cache.get(dev_idx)
+            if voigt_idx is None:
+                voigt_idx = torch.tensor([0, 1, 2, 5, 4, 3], dtype=torch.long, device=dev)
+                self._torch_voigt_idx_cache[dev_idx] = voigt_idx
+            out["stress"] = -virial_t.index_select(0, voigt_idx) / vol
+        if atom_energies_on:
+            out["energies"] = energies_t
         return out
 
     @property
