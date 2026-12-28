@@ -355,7 +355,7 @@ def run_suite(device="gpu"):
             report("install.sh reports unchanged KOKKOS files on rerun", 0.0 if ok_kk2 else 1.0, 0.5)
 
     # P0 option parsing, version, and C API rcut3 sentinel checks
-    report("package version is 0.1.3", 0.0 if __version__ == "0.1.3" else 1.0, 0.5)
+    report("package version is 0.2.0", 0.0 if __version__ == "0.2.0" else 1.0, 0.5)
     n_t, p_t, c_t, pbc_t = struct_triclinic_small()
     e_2b = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", device=device).compute(n_t, p_t, c_t, pbc_t)["energy"]
     e_atm_off = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", atm="off", device=device).compute(n_t, p_t, c_t, pbc_t)["energy"]

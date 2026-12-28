@@ -4,6 +4,8 @@
     d3 = D3(damping="bj", functional="pbe")                 # cutoffs 50.2 / 20.0 A (VASP)
     res = d3.compute(numbers, positions, cell, pbc)          # Angstrom in
     res["energy"], res["forces"], res["virial"], res["stress"]   # eV, eV/A, eV, eV/A^3
+    # Zero-copy PyTorch CUDA path (no host round-trip for GPU positions/forces):
+    # res_gpu = d3.compute_torch(numbers_gpu, positions_gpu, cell, pbc)
 
     from kangd3 import KangD3Calculator                      # ASE calculator
     atoms.calc = KangD3Calculator(functional="pbe")
@@ -22,7 +24,7 @@ from pathlib import Path
 
 import numpy as np
 
-__version__ = "0.1.3"
+__version__ = "0.2.0"
 __all__ = ["D3", "KangD3Calculator", "load_library", "__version__"]
 
 _KERNELS = {"thread": 0, "block": 1, "auto": 2}

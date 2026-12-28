@@ -1,0 +1,3 @@
+prec	atoms	nt_user	unique_v020	G_mib_no_dedup	G_mib_dedup	vram_delta_v013_5dup_mib	vram_delta_v020_5dup_mib	vram_delta_v020_1uniq_mib	vram_saving_v013_minus_v020_mib	v013_5dup_ms	v020_5dup_ms	v020_1uniq_ms	ratio_v020_5dup_vs_v013_5dup	ci_lo	ci_hi	interval_kind	abs_dE_bitwise	max_dF_bitwise	n_cycles_done	n_cycles_total
+fp32	524288	5	1	50.00	10.00	156.00	110.00	110.00	46.00	236.7172	228.2008	228.2272	0.9659	0.9600	0.9718	boot95_n6	0.000e+00	0.000e+00	6	6
+fp64	524288	5	1	100.00	20.00	250.00	160.00	160.00	90.00	3712.3600	3714.0887	3703.8934	1.0002	0.9994	1.0015	boot95_n6	0.000e+00	0.000e+00	6	6
