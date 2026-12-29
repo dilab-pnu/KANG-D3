@@ -397,6 +397,83 @@ def main() -> None:
                 1e-11,
                 1e-10,
             ),
+            (
+                "al_bj_r2scan_fp64",
+                al_data,
+                DATA_ELEMS["al_alkane.data"],
+                "bj r2scan precision fp64",
+                "p p p",
+                "",
+                1e-11,
+                1e-11,
+                1e-10,
+            ),
+            (
+                "al_orig_pbe_fp64",
+                al_data,
+                DATA_ELEMS["al_alkane.data"],
+                "original pbe precision fp64",
+                "p p p",
+                "",
+                1e-11,
+                1e-11,
+                1e-10,
+            ),
+            (
+                "al_dampzero_pbe_fp32",
+                al_data,
+                DATA_ELEMS["al_alkane.data"],
+                "damp_zero pbe precision fp32",
+                "p p p",
+                "",
+                1e-5,
+                1e-6,
+                1e-5,
+            ),
+            (
+                "al_zerom_pbe_fp64",
+                al_data,
+                DATA_ELEMS["al_alkane.data"],
+                "zerom pbe precision fp64",
+                "p p p",
+                "",
+                1e-11,
+                1e-11,
+                1e-10,
+            ),
+            (
+                "al_dampzerom_b2plyp_fp64",
+                al_data,
+                DATA_ELEMS["al_alkane.data"],
+                "damp_zerom b2-plyp precision fp64",
+                "p p p",
+                "",
+                1e-11,
+                1e-11,
+                1e-10,
+            ),
+            (
+                "al_bjm_b3lyp_fp64",
+                al_data,
+                DATA_ELEMS["al_alkane.data"],
+                "bjm b3-lyp precision fp64",
+                "p p p",
+                "",
+                1e-11,
+                1e-11,
+                1e-10,
+            ),
+            (
+                "al_dampbjm_pbe_fp32",
+                al_data,
+                DATA_ELEMS["al_alkane.data"],
+                "damp_bjm pbe precision fp32",
+                "p p p",
+                "",
+                1e-5,
+                1e-6,
+                1e-5,
+            ),
         ]
         for name, dpath, elems, opts, bnd, extra, tol_e, tol_f, tol_p in cases:
             astyle = DATA_STYLE[dpath.name]
@@ -423,6 +500,67 @@ def main() -> None:
             check_true(f"{name} kk prints upload timing", m is not None, m.group(0) if m else "missing")
             if m:
                 check(f"{name} kk upload == 0.0", float(m.group(1)), 0.0)
+            if name == "al_dampzero_pbe_fp32":
+                d_can = root / "b_al_orig_pbe_fp32_canon"
+                d_can.mkdir()
+                log_can = run_lmp(
+                    args.lmp_kk,
+                    [],
+                    standalone_script(
+                        dpath, elems, "d3/kang original pbe precision fp32", bnd, extra, atom_style=astyle
+                    ),
+                    d_can,
+                )
+                compare_runs(
+                    "damp_zero alias vs original pbe",
+                    log_can,
+                    d_can / "dump.dat",
+                    log_ref,
+                    d_ref / "dump.dat",
+                    0.0,
+                    0.0,
+                    0.0,
+                )
+            elif name == "al_dampzerom_b2plyp_fp64":
+                d_can = root / "b_al_zerom_b2plyp_canon"
+                d_can.mkdir()
+                log_can = run_lmp(
+                    args.lmp_kk,
+                    [],
+                    standalone_script(
+                        dpath, elems, "d3/kang zerom b2-plyp precision fp64", bnd, extra, atom_style=astyle
+                    ),
+                    d_can,
+                )
+                compare_runs(
+                    "damp_zerom alias vs zerom b2-plyp",
+                    log_can,
+                    d_can / "dump.dat",
+                    log_ref,
+                    d_ref / "dump.dat",
+                    0.0,
+                    0.0,
+                    0.0,
+                )
+            elif name == "al_dampbjm_pbe_fp32":
+                d_can = root / "b_al_bjm_pbe_canon"
+                d_can.mkdir()
+                log_can = run_lmp(
+                    args.lmp_kk,
+                    [],
+                    standalone_script(dpath, elems, "d3/kang bjm pbe precision fp32", bnd, extra, atom_style=astyle),
+                    d_can,
+                )
+                compare_runs(
+                    "damp_bjm alias vs bjm pbe",
+                    log_can,
+                    d_can / "dump.dat",
+                    log_ref,
+                    d_ref / "dump.dat",
+                    0.0,
+                    0.0,
+                    0.0,
+                )
             if name == "al_alkane_fp64":
                 if args.lmp_d3only:
                     compare_runs(
@@ -479,6 +617,32 @@ def main() -> None:
                     md is not None and float(md.group(1)) == 0.0,
                     md.group(0) if md else "missing",
                 )
+
+        print("\n=== Invalid damping/functional fail-closed ===")
+        for label_bad, style_bad, expect_msg in (
+            ("zerom r2scan", "d3/kang zerom r2scan precision fp64", "functional r2scan unknown for zerom"),
+            ("bad_damp pbe", "d3/kang bad_damp pbe precision fp64", "unknown damping bad_damp"),
+        ):
+            d_bad = root / f"bad_{label_bad.replace(' ', '_')}"
+            d_bad.mkdir()
+            try:
+                run_lmp(
+                    args.lmp_kk,
+                    kk_sf,
+                    standalone_script(
+                        al_data,
+                        DATA_ELEMS["al_alkane.data"],
+                        style_bad,
+                        atom_style="molecular",
+                    ),
+                    d_bad,
+                )
+                rejected_lmp = False
+                detail_lmp = "unexpectedly succeeded"
+            except RuntimeError as ex:
+                rejected_lmp = expect_msg in str(ex)
+                detail_lmp = str(ex).splitlines()[-1][:120]
+            check_true(f"rejects {label_bad}", rejected_lmp, detail_lmp)
 
         print("\n=== Non-periodic multi-run (run 2; run 2) ===")
         d_mr_ref = root / "b_cluster_multirun_ref"

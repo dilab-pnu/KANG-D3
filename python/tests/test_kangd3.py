@@ -790,6 +790,48 @@ def run_suite(device="gpu"):
             report("C API TYPE_1BASED + LayoutLeft d_atom_virial", float(np.abs(v_sum_1b - r_ref_64["virial"]).max()) / float(np.abs(r_ref_64["virial"]).max()), 1e-12)
             report("C API TYPE_1BASED host virial match", float(np.abs(c_w_1b - r_ref_64["virial"]).max()) / float(np.abs(r_ref_64["virial"]).max()), 1e-12)
 
+            # Multi-damping / multi-functional compute_torch parity (4 dampings x 7 functionals)
+            for damp_m, func_m in (
+                ("bj", "r2scan"),
+                ("bj", "ssb"),
+                ("original", "pbe"),
+                ("original", "m062x"),
+                ("zerom", "pbe"),
+                ("zerom", "b2-plyp"),
+                ("bjm", "b3-lyp"),
+            ):
+                nums_if_g = torch.as_tensor(n_if, dtype=torch.int32, device="cuda")
+                pos_if_g = torch.as_tensor(p_if, dtype=torch.float64, device="cuda")
+                for prec_m, tol_m in (("fp64", 1e-11), ("fp32", 1e-5)):
+                    r_ref_m = D3(damp_m, func_m, cutoff=rc, cn_cutoff=rcn, precision=prec_m, kernel="thread", device="gpu").compute(n_if, p_if, c_if, pbc_if)
+                    r_pt_m = D3(damp_m, func_m, cutoff=rc, cn_cutoff=rcn, precision=prec_m, kernel="thread", device="gpu").compute_torch(nums_if_g, pos_if_g, c_if, pbc_if)
+                    torch.cuda.synchronize()
+                    de_m = abs(r_pt_m["energy"].item() - r_ref_m["energy"]) / max(abs(r_ref_m["energy"]), 1e-12)
+                    df_m = float(np.abs(r_pt_m["forces"].cpu().numpy() - r_ref_m["forces"]).max()) / max(float(np.abs(r_ref_m["forces"]).max()), 1e-12)
+                    dw_m = float(np.abs(r_pt_m["virial"].cpu().numpy() - r_ref_m["virial"]).max()) / max(float(np.abs(r_ref_m["virial"]).max()), 1e-12)
+                    ds_m = float(np.abs(r_pt_m["stress"].cpu().numpy() - r_ref_m["stress"]).max()) / max(float(np.abs(r_ref_m["stress"]).max()), 1e-12)
+                    report(f"torch {damp_m}/{func_m} {prec_m} max rel err", float(np.max([de_m, df_m, dw_m, ds_m])), tol_m)
+            # Forces-only (energy=False) on zerom/pbe
+            r_zm_ref = D3("zerom", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", kernel="thread", device="gpu").compute(n_if, p_if, c_if, pbc_if)
+            r_zm_nf = D3("zerom", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", kernel="thread", device="gpu").compute_torch(
+                torch.as_tensor(n_if, dtype=torch.int32, device="cuda"),
+                torch.as_tensor(p_if, dtype=torch.float64, device="cuda"),
+                c_if,
+                pbc_if,
+                energy=False,
+            )
+            torch.cuda.synchronize()
+            report(
+                "torch zerom/pbe energy=False forces match",
+                float(np.abs(r_zm_nf["forces"].cpu().numpy() - r_zm_ref["forces"]).max()) / max(float(np.abs(r_zm_ref["forces"]).max()), 1e-12),
+                1e-11,
+            )
+            report(
+                "torch zerom/pbe energy=False E/W NaN",
+                0.0 if (torch.isnan(r_zm_nf["energy"]).item() and torch.isnan(r_zm_nf["virial"]).all().item()) else 1.0,
+                0.5,
+            )
+
             # Fail-closed error checks
             d_pt_chk = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", device="gpu")
             for label_pt, fn_pt, exc_pt in [
