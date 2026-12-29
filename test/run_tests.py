@@ -10,6 +10,7 @@ on both sides, so unit-conversion constants do not enter the comparison.
 import os
 import subprocess
 import sys
+import tempfile
 
 import numpy as np
 from dftd3.interface import DispersionModel, RationalDampingParam, ZeroDampingParam
@@ -55,24 +56,32 @@ def reference(numbers, pos, cell, periodic, damping):
     return res['energy'], -res['gradient'], res['virial']
 
 
-def ours(name, numbers, pos, cell, periodic, damping, prec, cell_width, exe=None, noev=False):
-    sfile, ofile = os.path.join(HERE, f'_{name}.txt'), os.path.join(HERE, f'_{name}.out')
-    with open(sfile, 'w') as f:
-        f.write(f'{len(numbers)}\n')
-        for row in cell:
-            f.write('%.16g %.16g %.16g\n' % tuple(row))
-        f.write('%d %d %d\n' % tuple(periodic))
-        for z, p in zip(numbers, pos):
-            f.write('%d %.16g %.16g %.16g\n' % (z, *p))
-    r = subprocess.run([exe or EXE, sfile, damping, 'pbe', prec, str(RTHR), str(CNTHR), str(cell_width), ofile],
-                       check=True, capture_output=True, text=True,
-                       env={**os.environ, **({'KANGD3_TEST_NOEV': '1'} if noev else {})})
-    with open(ofile) as f:
-        e = float(f.readline())
-        vir = np.array(f.readline().split(), dtype=float)
-        rest = np.loadtxt(f, ndmin=2)
-    os.remove(sfile)
-    os.remove(ofile)
+def ours(name, numbers, pos, cell, periodic, damping, prec, cell_width, exe=None, noev=False, atm_rthr3=None):
+    env = dict(os.environ)
+    if noev:
+        env['KANGD3_TEST_NOEV'] = '1'
+    else:
+        env.pop('KANGD3_TEST_NOEV', None)
+    if atm_rthr3 is not None:
+        env['KANGD3_TEST_ATM'] = str(atm_rthr3)
+    else:
+        env.pop('KANGD3_TEST_ATM', None)
+    with tempfile.TemporaryDirectory() as workdir:
+        sfile = os.path.join(workdir, f'_{name}.txt')
+        ofile = os.path.join(workdir, f'_{name}.out')
+        with open(sfile, 'w', encoding='utf-8') as f:
+            f.write(f'{len(numbers)}\n')
+            for row in cell:
+                f.write('%.16g %.16g %.16g\n' % tuple(row))
+            f.write('%d %d %d\n' % tuple(periodic))
+            for z, p in zip(numbers, pos):
+                f.write('%d %.16g %.16g %.16g\n' % (z, *p))
+        r = subprocess.run([exe or EXE, sfile, damping, 'pbe', prec, str(RTHR), str(CNTHR), str(cell_width), ofile],
+                           check=True, capture_output=True, text=True, env=env)
+        with open(ofile, encoding='utf-8') as f:
+            e = float(f.readline())
+            vir = np.array(f.readline().split(), dtype=float)
+            rest = np.loadtxt(f, ndmin=2)
     return e, rest[:, :3], vir, r.stderr.strip()
 
 
@@ -130,6 +139,22 @@ def main():
     ok_noev = bool(np.isfinite(noev_err) and noev_err == 0.0)
     print(f'forces-only run (no energy/virial buffer) vs full run: max force difference {noev_err:.1e}')
 
+    # Negative check: unknown damping name must exit non-zero (instead of falling back to bj).
+    with tempfile.TemporaryDirectory() as workdir:
+        sfile = os.path.join(workdir, '_bad.txt')
+        ofile = os.path.join(workdir, '_bad.out')
+        with open(sfile, 'w', encoding='utf-8') as f:
+            f.write(f'{len(numbers)}\n')
+            for row in cell:
+                f.write('%.16g %.16g %.16g\n' % tuple(row))
+            f.write('%d %d %d\n' % tuple(periodic))
+            for z, p in zip(numbers, pos):
+                f.write('%d %.16g %.16g %.16g\n' % (z, *p))
+        bad_damp = subprocess.run([EXE, sfile, 'invalid_damp', 'pbe', 'fp64', str(RTHR), str(CNTHR), '20.0', ofile],
+                                  capture_output=True, text=True)
+    ok_bad_damp = bad_damp.returncode != 0 and 'unknown damping' in bad_damp.stderr
+    print(f'unknown damping rejected by test_cpu: {"PASS" if ok_bad_damp else "FAIL"}')
+
     print()
     for key in sorted(worst):
         print(f'worst {key[0]} {key[1]:6s}: energy {worst[key][0]:.1e}, force {worst[key][1]:.1e}, virial {worst[key][2]:.1e}')
@@ -141,7 +166,7 @@ def main():
     print('fp32 production build within single-precision tolerance:', 'PASS' if ok32 else 'FAIL')
     print('supercell replication consistency (fp64):', 'PASS' if ok_rep else 'FAIL')
     print('forces-only run (energy = False) gives the same forces:', 'PASS' if ok_noev else 'FAIL')
-    sys.exit(0 if (ok64 and ok32 and ok_rep and ok_noev) else 1)
+    sys.exit(0 if (ok64 and ok32 and ok_rep and ok_noev and ok_bad_damp) else 1)
 
 
 if __name__ == '__main__':

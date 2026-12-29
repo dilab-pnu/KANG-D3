@@ -29,7 +29,6 @@ FUNCS = {
 }
 KINDS = {'original': ZeroDampingParam, 'bj': RationalDampingParam,
          'zerom': ModifiedZeroDampingParam, 'bjm': ModifiedRationalDampingParam}
-MODIFIED = ('zerom', 'bjm')
 
 
 def structure():

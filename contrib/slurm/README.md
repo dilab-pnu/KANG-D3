@@ -6,13 +6,16 @@ Cluster-specific paths, partitions, modules, and conda environments are configur
 
 | Path | Purpose |
 |---|---|
+| `site.sh` | Shared cluster paths, modules, conda envs, and build/archive helpers (`KANGD3_SITE` override) |
+| `build/build-cpu.sbatch` | Slurm CPU build driver invoked by `submit_build.sh` for `mliap` and `sym` |
 | `build/build-d3only.sh ARCH` | Incremental standalone LAMMPS build (`MOLECULE` + `EXTRA-PAIR` + `d3/kang`) |
 | `build/submit_build.sh mliap\|sym\|d3only ARCH` | Submits a CPU build job that patches a copy of an existing LAMMPS tree with `install.sh` |
 | `build/build-lib.sh ARCH` | Builds `libkangd3.so` for the Python interface (`python/kangd3`) |
 | `build/build-laspd3.sh ARCH` | Clones and builds LASP-D3 (`libd3.so`) for comparison benchmarks |
 | `validate/submit.sbatch` | Single-point and NVE MD parity checks (`mliap` or `sym`) |
-| `validate/run_unit_tests.sbatch` | Runs CPU/GPU unit tests (`test/run_tests.py`, `python/tests/test_kangd3.py`) |
+| `validate/run_unit_tests.sbatch` | Runs CPU unit tests (`test/run_tests.py`); submit with `-p <cpu partition>` |
 | `../bench_v010/` | Benchmark suite (`Suites A–E`, `T1–T8`; `v0.1.0`–`v0.1.2`) |
+| `../bench_v020/` | `v0.2.0` RTX 4090 benchmark harness (`B1`–`B6`, `compute_torch`, `d3/kang/kk`) |
 
 Examples (from the repository root):
 

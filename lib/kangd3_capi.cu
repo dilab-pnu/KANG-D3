@@ -17,7 +17,6 @@
 struct kangd3_calc {
     kangd3::Engine eng;
     std::string err;
-    bool device_ready = false;
     double rcut3 = 0.0;           // ATM cutoff in Angstrom; <= 0: min(21.1670904, CN cutoff)
 };
 
@@ -35,6 +34,22 @@ int guarded(kangd3_calc *c, F &&f) {
         c->err = "unknown error";
     }
     return -1;
+}
+void validate_box_and_set_rthr3(kangd3_calc *c, const double *lattice, const double *origin, const int *pbc) {
+    if (!lattice || !origin || !pbc) throw std::runtime_error("lattice, origin and pbc are required");
+    for (int d = 0; d < 3; d++) {
+        if (pbc[d] != 0 && pbc[d] != 1) throw std::runtime_error("pbc flags must be 0 or 1");
+        if (!std::isfinite(origin[d])) throw std::runtime_error("non-finite box origin");
+    }
+    for (int k = 0; k < 9; k++)
+        if (!std::isfinite(lattice[k])) throw std::runtime_error("non-finite lattice vector");
+    kangd3::Engine &g = c->eng;
+    if (g.atm) {                          // rthr3 follows the cutoffs set so far
+        const double rn = std::sqrt(g.cnthr);
+        const double r = c->rcut3 > 0.0 ? c->rcut3 / kangd3::AU_TO_ANG : std::min(21.1670904 / kangd3::AU_TO_ANG, rn);
+        if (r >= rn && r <= rn * (1.0 + 1.0e-12)) g.rthr3 = g.cnthr;
+        else g.rthr3 = r * r;
+    }
 }
 }    // namespace
 
@@ -87,13 +102,11 @@ int kangd3_set_options(kangd3_calc *c, int fp64, int kernel, int threads_per_ato
             throw std::runtime_error("threads_per_atom must be 0 or 1, 2, 4, ..., 512");
         if (!std::isfinite(cell_width)) throw std::runtime_error("cell_width must be finite");
         kangd3::Engine &g = c->eng;
-        if (g.use_fp64 != (fp64 ? 1 : 0)) c->device_ready = false;    // occupancy depends on precision
         g.use_fp64 = fp64 ? 1 : 0;
         g.kernel_mode = kernel;
         g.tpa_fixed = t;
         g.cell_width_bohr = (cell_width > 0.0) ? cell_width / kangd3::AU_TO_ANG : -1.0;
         if (g.use_gpu != (use_gpu != 0)) {
-            c->device_ready = false;
             g.invalidate_device();
         }
         g.use_gpu = use_gpu != 0;
@@ -142,30 +155,16 @@ int kangd3_compute(kangd3_calc *c, int n, const double *positions, const int *ty
                    double *atom_energy) {
     return guarded(c, [&] {
         if (n < 0 || (n > 0 && (!positions || !types))) throw std::runtime_error("no atoms given");
-        if (!lattice || !origin || !pbc) throw std::runtime_error("lattice, origin and pbc are required");
-        for (int d = 0; d < 3; d++) {
-            if (pbc[d] != 0 && pbc[d] != 1) throw std::runtime_error("pbc flags must be 0 or 1");
-            if (!std::isfinite(origin[d])) throw std::runtime_error("non-finite box origin");
-        }
-        for (int k = 0; k < 9; k++)
-            if (!std::isfinite(lattice[k])) throw std::runtime_error("non-finite lattice vector");
+        if (static_cast<long long>(n) * kangd3::MAXC > INT_MAX) throw std::runtime_error("atom count out of range");
+        kangd3::Engine &g = c->eng;
+        if (n > 0 && !g.ready()) throw std::runtime_error("elements or damping not set");
+        validate_box_and_set_rthr3(c, lattice, origin, pbc);
         for (size_t k = 0; k < 3 * static_cast<size_t>(n); k++)
             if (!std::isfinite(positions[k])) throw std::runtime_error("non-finite atom position");
-        kangd3::Engine &g = c->eng;
         for (int s = 0; s < n; s++)
             if (types[s] < 0 || types[s] >= g.ntypes())
                 throw std::runtime_error("atom " + std::to_string(s) + ": type " + std::to_string(types[s]) +
                                          " is outside 0.." + std::to_string(g.ntypes() - 1));
-        if (n > 0 && !c->device_ready) {
-            g.init_device();
-            c->device_ready = true;
-        }
-        if (g.atm) {                          // rthr3 follows the cutoffs set so far
-            const double rn = std::sqrt(g.cnthr);
-            const double r = c->rcut3 > 0.0 ? c->rcut3 / kangd3::AU_TO_ANG : std::min(21.1670904 / kangd3::AU_TO_ANG, rn);
-            if (r >= rn && r <= rn * (1.0 + 1.0e-12)) g.rthr3 = g.cnthr;
-            else g.rthr3 = r * r;
-        }
         g.compute(n, positions, types, lattice, origin, pbc);
         for (double x : g.f_host)
             if (!std::isfinite(x))
@@ -244,24 +243,9 @@ int kangd3_compute_device(
                     throw std::runtime_error("overlapping atom virial strides");
             }
         }
-        for (int d = 0; d < 3; d++) {
-            if (pbc[d] != 0 && pbc[d] != 1) throw std::runtime_error("pbc flags must be 0 or 1");
-            if (!std::isfinite(origin[d])) throw std::runtime_error("non-finite box origin");
-        }
-        for (int k = 0; k < 9; k++)
-            if (!std::isfinite(lattice[k])) throw std::runtime_error("non-finite lattice vector");
+        validate_box_and_set_rthr3(c, lattice, origin, pbc);
         kangd3::Engine &g = c->eng;
         if (!g.use_gpu) throw std::runtime_error("kangd3_compute_device requires GPU mode");
-        if (n > 0 && !c->device_ready) {
-            g.init_device();
-            c->device_ready = true;
-        }
-        if (g.atm) {
-            const double rn = std::sqrt(g.cnthr);
-            const double r = c->rcut3 > 0.0 ? c->rcut3 / kangd3::AU_TO_ANG : std::min(21.1670904 / kangd3::AU_TO_ANG, rn);
-            if (r >= rn && r <= rn * (1.0 + 1.0e-12)) g.rthr3 = g.cnthr;
-            else g.rthr3 = r * r;
-        }
         kangd3::DeviceIO io;
         io.d_pos = d_positions;
         io.pos_stride_atom = pos_stride_atom;

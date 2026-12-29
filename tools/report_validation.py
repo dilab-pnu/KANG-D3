@@ -21,26 +21,27 @@ def read_log(path):
         return None
     header, rows, loop, pair, d3ms = None, [], None, None, None
     in_block = False
-    for line in open(path, errors='replace'):
-        w = line.split()
-        if not w:
-            continue
-        if w[0] == 'Step' and len(w) > 1:
-            header, rows, in_block = w, [], True
-            continue
-        if line.startswith('Loop time of'):
-            loop, in_block = float(w[3]), False
-            continue
-        if in_block and len(w) == len(header):
-            try:
-                rows.append([float(x) for x in w])
-            except ValueError:
-                pass
-        if w[0] == 'Pair' and len(w) > 2 and w[1] == '|':
-            pair = float(w[2])
-        m = re.search(r'\(([\d.eE+-]+) ms per call\)', line)
-        if m:
-            d3ms = float(m.group(1))
+    with open(path, encoding='utf-8', errors='replace') as f:
+        for line in f:
+            w = line.split()
+            if not w:
+                continue
+            if w[0] == 'Step' and len(w) > 1:
+                header, rows, in_block = w, [], True
+                continue
+            if line.startswith('Loop time of'):
+                loop, in_block = float(w[3]), False
+                continue
+            if in_block and len(w) == len(header):
+                try:
+                    rows.append([float(x) for x in w])
+                except ValueError:
+                    pass
+            if w[0] == 'Pair' and len(w) > 2 and w[1] == '|':
+                pair = float(w[2])
+            m = re.search(r'\(([\d.eE+-]+) ms per call\)', line)
+            if m:
+                d3ms = float(m.group(1))
     if header is None or not rows:
         return None
     return header, rows, loop, pair, d3ms
@@ -49,7 +50,8 @@ def read_log(path):
 def read_forces(path):
     if not os.path.exists(path):
         return None
-    lines = open(path).read().split('\n')
+    with open(path, encoding='utf-8') as f:
+        lines = f.read().split('\n')
     start = max(i for i, l in enumerate(lines) if l.startswith('ITEM: ATOMS')) + 1
     rows = [l.split() for l in lines[start:] if l.strip()]
     rows.sort(key=lambda r: int(r[0]))
@@ -139,7 +141,8 @@ def main():
     run, engine = sys.argv[1], sys.argv[2]
     info = f'{run}/info.txt'
     if os.path.exists(info):
-        print(open(info).read().rstrip())
+        with open(info, encoding='utf-8') as f:
+            print(f.read().rstrip())
     single_point(run, 'd3only', 'D3 alone')
     single_point(run, engine, f'{engine} + D3')
     md(run, engine)

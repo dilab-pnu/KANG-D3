@@ -80,7 +80,7 @@ struct TypePars {
 
 struct Damping {
     int type = DAMP_BJ;
-    double s6 = 1.0, s8 = 0.0, a1 = 0.0, a2 = 0.0, alp6 = 14.0, alp8 = 16.0;
+    double s6 = 1.0, s8 = 0.0, a1 = 0.0, a2 = 0.0;
     double beta = 0.0;             // zerom only: shift of the damping argument, in units of R0
 };
 
@@ -176,8 +176,6 @@ inline bool set_damping(int damping, const std::string &functional, Damping &d) 
                 d.a2 = tab[i].rs18;  // zero: rs8,  BJ, bjm: a2 (Bohr)
                 d.beta = 0.0;
             }
-            d.alp6 = 14.0;
-            d.alp8 = 16.0;
             return true;
         }
     }
@@ -325,6 +323,14 @@ inline void quantize_nonperiodic_box(const double lat_in[9], const double orig_i
     for (int d = 0; d < 3; d++) cache.periodic[d] = periodic[d];
 }
 
+inline void clamp_ncells(int nc[3]) {
+    while (static_cast<double>(nc[0]) * nc[1] * nc[2] > 16.0e6) {      // keep the cell table small
+        int dmax = 0;
+        for (int d = 1; d < 3; d++) if (nc[d] > nc[dmax]) dmax = d;
+        nc[dmax] = (nc[dmax] + 1) / 2;
+    }
+}
+
 struct CellGrid {
     int n = 0;
     int nc[3] = {1, 1, 1};
@@ -349,8 +355,8 @@ struct CellGrid {
     void reset_nonperiodic_cache() { np_cache = NonPeriodicCache{}; }
 
     // scratch arrays of build(), kept between calls so that a step does not allocate
-    std::vector<int> cid_, cxyz_u_, fill_;
-    std::vector<double> xrel_u_;
+    std::vector<int> cid_, cxyz_unsorted_, fill_;
+    std::vector<double> xrel_unsorted_;
 
     // neighbor cell offsets for each cutoff: integer offset and its displacement vector
     std::vector<int> offk_cn, offk_vdw;      // [3 * noff]
@@ -420,22 +426,16 @@ struct CellGrid {
                 nc[d] = (q >= 1.0) ? static_cast<int>(std::min(q, 1.0e9)) : 1;
             }
         }
-        while (static_cast<double>(nc[0]) * nc[1] * nc[2] > 16.0e6) {      // keep the cell table small
-            int dmax = 0;
-            for (int d = 1; d < 3; d++) if (nc[d] > nc[dmax]) dmax = d;
-            nc[dmax] = (nc[dmax] + 1) / 2;
-        }
+        clamp_ncells(nc);
         for (int d = 0; d < 3; d++)
             for (int k = 0; k < 3; k++) cellvec[3 * d + k] = lat[3 * d + k] / nc[d];
 
         // bin atoms
         const int ncells = ncell();
         cid_.resize(n);
-        cxyz_u_.resize(3 * static_cast<size_t>(n));
-        xrel_u_.resize(3 * static_cast<size_t>(n));
+        cxyz_unsorted_.resize(3 * static_cast<size_t>(n));
+        xrel_unsorted_.resize(3 * static_cast<size_t>(n));
         std::vector<int> &cid = cid_;
-        std::vector<int> &cxyz_unsorted = cxyz_u_;
-        std::vector<double> &xrel_unsorted = xrel_u_;
         cell_start.assign(ncells + 1, 0);
         for (int k = 0; k < 3; k++) { xrel_lo[k] = 1.0e300; xrel_hi[k] = -1.0e300; }
         const double orig_ang_eff[3] = {orig[0] * AU_TO_ANG, orig[1] * AU_TO_ANG, orig[2] * AU_TO_ANG};
@@ -458,8 +458,8 @@ struct CellGrid {
             cell_start[cid[i] + 1]++;
             for (int k = 0; k < 3; k++) {
                 const double xv = u[0] * cellvec[k] + u[1] * cellvec[3 + k] + u[2] * cellvec[6 + k];
-                cxyz_unsorted[base + k] = ci[k];
-                xrel_unsorted[base + k] = xv;
+                cxyz_unsorted_[base + k] = ci[k];
+                xrel_unsorted_[base + k] = xv;
                 if (xv < xrel_lo[k]) xrel_lo[k] = xv;
                 if (xv > xrel_hi[k]) xrel_hi[k] = xv;
             }
@@ -486,8 +486,8 @@ struct CellGrid {
             const size_t sb = 3 * static_cast<size_t>(s);
             const size_t ib = 3 * static_cast<size_t>(i);
             for (int k = 0; k < 3; k++) {
-                cxyz[sb + k] = cxyz_unsorted[ib + k];
-                xrel[sb + k] = xrel_unsorted[ib + k];
+                cxyz[sb + k] = cxyz_unsorted_[ib + k];
+                xrel[sb + k] = xrel_unsorted_[ib + k];
             }
         }
 
@@ -522,13 +522,6 @@ struct CellGrid {
     }
 
   private:
-    static void cross(const double *u, const double *v, double *r) {
-        r[0] = u[1] * v[2] - u[2] * v[1];
-        r[1] = u[2] * v[0] - u[0] * v[2];
-        r[2] = u[0] * v[1] - u[1] * v[0];
-    }
-    static double norm(const double *u) { return std::sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]); }
-
     /* All integer cell offsets k for which two atoms, one in cell 0 and one in
        cell k, can be closer than rc. The difference vector of such a pair is
        sum_d t_d * cellvec_d with t_d in [k_d - 1, k_d + 1]. A rigorous lower
@@ -605,9 +598,7 @@ struct View {
     R rthr, cnthr;                 // squared cutoffs (Bohr^2)
     R s6;
     R bz6, bz8;                    // zerom: beta / rs6, beta / rs8 (damping argument r/(rs R0) + beta R0 = r/q + bz q); 0 otherwise
-    int atm = 0;                   // 1: add the three-body (ATM) term (needs rthr3 <= cnthr)
     R rthr3 = 0, s9 = 1;           // ATM: squared cutoff (Bohr^2), prefactor
-    const R *r0ab = nullptr;       // [nt*nt]   ATM damping radii (Bohr)
     const R *r0c = nullptr;        // [nt*nt]   cbrt(r0ab) (Bohr^(1/3))
 
     const Pos4<R> *pos;            // [n]       position in its cell and type, cell-sorted
@@ -664,8 +655,6 @@ KANGD3_FN float d3_exp(float x) { return expf(x); }
 KANGD3_FN double d3_exp(double x) { return exp(x); }
 KANGD3_FN float d3_sqrt(float x) { return sqrtf(x); }
 KANGD3_FN double d3_sqrt(double x) { return sqrt(x); }
-KANGD3_FN float d3_cbrt(float x) { return cbrtf(x); }
-KANGD3_FN double d3_cbrt(double x) { return cbrt(x); }
 #ifdef __CUDA_ARCH__
 KANGD3_FN float d3_rsqrt(float x) { return rsqrtf(x); }
 KANGD3_FN double d3_rsqrt(double x) { return rsqrt(x); }
@@ -820,7 +809,7 @@ constexpr int CNF_NACC_NOEV = 3;
 /* OPT is a compile-time choice (no branch in the loops): bit 0 = BJ pair term without sqrt
    (results change in the last digits), bit 1 = skip neighbor cells out of range of atom i
    (same results). OPT = 0 is the reference path. */
-constexpr int VDW_OPT_FAST = 1, VDW_OPT_PRUNE = 2, VDW_OPT_NOEV = 4, VDW_NOPT = 8;   // NOEV: no energy and virial (forces unchanged)
+constexpr int VDW_OPT_FAST = 1, VDW_OPT_PRUNE = 2, VDW_OPT_NOEV = 4;   // NOEV: no energy and virial (forces unchanged)
 
 /* Pair term of pass 3 for the pair (i, j) at squared distance r2, with q = pairpar of the two types:
      x1   : the force vector is  -x1 * (dx, dy, dz)  (x1 = (dE/dr) / r with C6 held fixed)
@@ -1044,7 +1033,7 @@ KANGD3_FN void atm_triple_term(R a, R ia, R b, R ib, R c, R sr, R c9, R &E, R &E
 template <typename R>
 struct AtmNb {
     R x, y, z, r2, ir2;
-    R c6, dc6r, r0c_it;
+    R c6, dc6_over_c6, r0c_ij;
     int t, j;
 };
 
@@ -1087,8 +1076,8 @@ KANGD3_FN unsigned long long atm_gather(const View<R> &v, int i, int o0, int ost
                 AtmNb<R> &nb = out[base + cnt];
                 nb.x = dx; nb.y = dy; nb.z = dz;
                 nb.r2 = r2; nb.ir2 = static_cast<R>(1.0) / r2;
-                nb.c6 = c6; nb.dc6r = (c6 > static_cast<R>(0)) ? (dc6 / c6) : static_cast<R>(0);
-                nb.r0c_it = v.r0c[ti * v.nt + pj.t];
+                nb.c6 = c6; nb.dc6_over_c6 = (c6 > static_cast<R>(0)) ? (dc6 / c6) : static_cast<R>(0);
+                nb.r0c_ij = v.r0c[ti * v.nt + pj.t];
                 nb.t = pj.t; nb.j = j;
             }
             cnt++;
@@ -1097,7 +1086,7 @@ KANGD3_FN unsigned long long atm_gather(const View<R> &v, int i, int o0, int ost
     return cnt;
 }
 
-/* One triple (i, A, B) seen from atom i; pa = the p weights of atom A.j, sr_a = ATM_SR9 * A.r0c_it.
+/* One triple (i, A, B) seen from atom i; pa = the p weights of atom A.j, sr_a = ATM_SR9 * A.r0c_ij.
    Adds to acc (ATM_NACC or ATM_NACC_NOEV) and returns false when A and B are farther apart than the cutoff. */
 template <typename R, typename Acc = R, int NOEV = 0>
 KANGD3_FN bool atm_triple(const View<R> &v, const AtmNb<R> &A, const AtmNb<R> &B, const R *pa, R sr_a, int mj, Acc *acc) {
@@ -1108,13 +1097,13 @@ KANGD3_FN bool atm_triple(const View<R> &v, const AtmNb<R> &A, const AtmNb<R> &B
     const R *gk = v.G + (static_cast<long long>(B.j) * v.nt + A.t) * MAXC;
     R c6jk = 0;
     for (int a = 0; a < mj; a++) c6jk += pa[a] * gk[a];
-    const R sr = sr_a * B.r0c_it * v.r0c[A.t * v.nt + B.t];
+    const R sr = sr_a * B.r0c_ij * v.r0c[A.t * v.nt + B.t];
     const R c9 = static_cast<R>(ATM_SIGN) * v.s9 * d3_sqrt(A.c6 * B.c6 * c6jk);
     R E, Ea, Eb, Ec = 0;
     atm_triple_term<NOEV, R>(A.r2, A.ir2, B.r2, B.ir2, c2, sr, c9, E, Ea, Eb, Ec);
     const R two = static_cast<R>(2.0);
     // dc6i = -dE/dCN_i;  dE/dCN_i = E/2 * (dC6_ij/C6_ij + dC6_ik/C6_ik)
-    const R dcn = static_cast<R>(0.5) * E * (A.dc6r + B.dc6r);
+    const R dcn = static_cast<R>(0.5) * E * (A.dc6_over_c6 + B.dc6_over_c6);
     const R fx = two * (Ea * A.x + Eb * B.x);
     const R fy = two * (Ea * A.y + Eb * B.y);
     const R fz = two * (Ea * A.z + Eb * B.z);
@@ -1166,7 +1155,7 @@ inline void atom_atm(const View<R> &v, int i) {
     double acc[NACC] = {0};
     const int n = static_cast<int>(nb.size());
     for (int a = 0; a < n; a++) {
-        const R sr_a = static_cast<R>(ATM_SR9) * nb[a].r0c_it;
+        const R sr_a = static_cast<R>(ATM_SR9) * nb[a].r0c_ij;
         const int mj = v.mxc[nb[a].t];
         const R *pa = v.p + nb[a].j * MAXC;
         for (int b = a + 1; b < n; b++) atm_triple<R, double, NOEV>(v, nb[a], nb[b], pa, sr_a, mj, acc);
@@ -1253,11 +1242,10 @@ KANGD3_FN void atom_cnforce(const View<R> &v, int i) {
 template <typename R>
 struct HostArrays {
     std::vector<Pos4<R>> pos;
-    std::vector<R> offd_cn, offd_vdw, rcov, pairpar, r0ab, r0c;
+    std::vector<R> offd_cn, offd_vdw, rcov, pairpar, r0c;
 
     void set_types(const TypePars &tp, const Damping &d) {
         rcov.assign(tp.rcov.begin(), tp.rcov.end());
-        r0ab.assign(tp.r0ab.begin(), tp.r0ab.end());
         r0c.assign(tp.r0c.begin(), tp.r0c.end());
         std::vector<double> pp;
         make_pairpar(tp, d, pp);

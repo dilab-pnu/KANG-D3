@@ -54,7 +54,10 @@ def dump_off(path):
 
 
 def main():
-    if len(sys.argv) > 2 and sys.argv[1] == '--dump-off':
+    if len(sys.argv) > 1 and sys.argv[1] == '--dump-off':
+        if len(sys.argv) < 3:
+            print('usage: test_atm_gpu.py --dump-off <file.npz>', file=sys.stderr)
+            sys.exit(2)
         return dump_off(sys.argv[2])
     ok = True
     dump = {}
@@ -78,8 +81,8 @@ def main():
                 tol = (2e-6, 2e-6, 2e-6) if prec == 'fp64' else (1e-5, 2e-4, 1e-5)   # fp64: 8e-7 = unit constants of the library vs dftd3
                 ok &= all(x < t for x, t in zip(err, tol))
                 print(f'{name:9s} {damping:5s} {prec:4s} {e_ref:13.6e} {err[0]:8.1e} {err[1]:8.1e} {err[2]:8.1e}')
-        if name == 'al32':
-            dump['off_e'] = b['energy']; dump['off_f'] = b['forces']; dump['off_v'] = b['virial']
+                if name == 'al32' and damping == 'bj' and prec == 'fp64':
+                    dump['off_e'] = b['energy']; dump['off_f'] = b['forces']; dump['off_v'] = b['virial']
 
     z, pos, cell, pbc = struct_triclinic_small()
     print('\ndeterminism (two runs, fp64 and fp32)')

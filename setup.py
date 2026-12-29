@@ -16,12 +16,42 @@ except ImportError:
     _editable_wheel = None
 
 try:
-    from wheel.bdist_wheel import bdist_wheel as _bdist_wheel
+    from setuptools.command.bdist_wheel import bdist_wheel as _bdist_wheel
 except ImportError:
-    _bdist_wheel = None
+    try:
+        from wheel.bdist_wheel import bdist_wheel as _bdist_wheel
+    except ImportError:
+        _bdist_wheel = None
 
 
 ROOT = Path(__file__).resolve().parent
+
+
+def _split_cmake_args(raw):
+    """Split CMAKE_ARGS respecting quotes without mangling Windows backslashes."""
+    if sys.platform != "win32":
+        return shlex.split(raw)
+    args = []
+    cur = []
+    in_quote = False
+    has_token = False
+    for ch in raw:
+        if ch == '"':
+            in_quote = not in_quote
+            has_token = True
+        elif ch.isspace() and not in_quote:
+            if has_token:
+                args.append("".join(cur))
+                cur = []
+                has_token = False
+        else:
+            cur.append(ch)
+            has_token = True
+    if has_token:
+        args.append("".join(cur))
+    if in_quote:
+        raise ValueError(f"Unmatched quote in CMAKE_ARGS: {raw!r}")
+    return args
 
 
 def build_libkangd3(out_dir, build_temp, debug=False, parallel=None):
@@ -48,7 +78,7 @@ def build_libkangd3(out_dir, build_temp, debug=False, parallel=None):
         arch_clean = ";".join(re.sub(r"^sm_?", "", a.strip()) for a in arch.split(";") if a.strip())
         cmake_args.append(f"-DCMAKE_CUDA_ARCHITECTURES={arch_clean}")
 
-    extra_args = shlex.split(os.environ.get("CMAKE_ARGS", ""))
+    extra_args = _split_cmake_args(os.environ.get("CMAKE_ARGS", ""))
     cuda_home = os.environ.get("CUDA_HOME") or os.environ.get("CUDA_PATH")
     if cuda_home and not any("CMAKE_CUDA_COMPILER" in a for a in extra_args):
         nvcc = Path(cuda_home) / "bin" / ("nvcc.exe" if sys.platform == "win32" else "nvcc")
@@ -127,7 +157,7 @@ if _editable_wheel is not None:
 
 if _bdist_wheel is not None:
 
-    class BdistWheel(_bdist_wheel):
+    class BdistWheel(_bdist_wheel):  # ty: ignore[unsupported-base]
         def get_tag(self):
             _, _, plat = super().get_tag()
             return "py3", "none", plat

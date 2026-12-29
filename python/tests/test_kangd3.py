@@ -163,6 +163,36 @@ def run_suite(device="gpu"):
             cm.write_text(orig_cm)
             subprocess.run([bash_exe, str(HERE.parent.parent / "install.sh"), str(lmp_dir)], check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             report("install.sh detects /*.cu glob", 0.0 if cm.read_text() == orig_cm else 1.0, 0.5)
+            proc_fmad = subprocess.run(
+                [bash_exe, str(HERE.parent.parent / "install.sh"), str(lmp_dir)],
+                env={**os.environ, "KANGD3_FMAD": "invalid"},
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+            )
+            report(
+                "install.sh rejects invalid KANGD3_FMAD",
+                0.0 if (proc_fmad.returncode != 0 and b"KANGD3_FMAD" in proc_fmad.stdout) else 1.0,
+                0.5,
+            )
+            if sys.platform != "win32":
+                lmp_mv = Path(td) / "lmp_mv"
+                stub_bin = Path(td) / "stub_bin"
+                (lmp_mv / "src").mkdir(parents=True)
+                (lmp_mv / "cmake").mkdir(parents=True)
+                stub_bin.mkdir(parents=True)
+                (lmp_mv / "src" / "pair.h").write_text("// stub\n")
+                (lmp_mv / "cmake" / "CMakeLists.txt").write_text("# KANG-D3 pair d3/kang\n--fmad=true;--expt-relaxed-constexpr\n")
+                fake_mv = stub_bin / "mv"
+                fake_mv.write_text("#!/bin/sh\nexit 1\n")
+                os.chmod(fake_mv, 0o755)
+                proc_mv = subprocess.run(
+                    [bash_exe, str(HERE.parent.parent / "install.sh"), str(lmp_mv)],
+                    env={**os.environ, "KANGD3_FMAD": "false", "PATH": f"{stub_bin}{os.pathsep}{os.environ.get('PATH', '')}"},
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                )
+                tmp_left = (lmp_mv / "cmake" / "CMakeLists.txt.tmp_kangd3").exists()
+                report("install.sh cleans up .tmp_kangd3 on mv failure", 0.0 if (proc_mv.returncode != 0 and not tmp_left) else 1.0, 0.5)
 
     # optional speed-ups: prune must not change anything, fast_math only the last digits
     print("prune / fast_math against the reference path, prune no + math strict (cutoffs 30 / 15 A)")
@@ -424,7 +454,7 @@ def run_suite(device="gpu"):
             n_steps_2b += 1
             if not d_tune.tuning:
                 break
-        report("kernel auto finishes tuning (<300 calls)", 0.0 if not d_tune.tuning else 1.0, 0.5)
+        report("kernel auto finishes tuning (<300 calls)", 0.0 if (not d_tune.tuning and 0 < n_steps_2b < 300) else 1.0, 0.5)
         report("tuned cell_width positive", 0.0 if d_tune.cell_width > 0.0 else 1.0, 0.5)
         report("tuned prune in {0,1}", 0.0 if d_tune.prune in (0, 1) else 1.0, 0.5)
         for label, setter in [
@@ -445,7 +475,7 @@ def run_suite(device="gpu"):
             n_steps_atm += 1
             if not d_atm_auto.tuning:
                 break
-        report("ATM kernel auto finishes tuning (<=80 calls)", 0.0 if not d_atm_auto.tuning else 1.0, 0.5)
+        report("ATM kernel auto finishes tuning (<=80 calls)", 0.0 if (not d_atm_auto.tuning and 0 < n_steps_atm <= 80) else 1.0, 0.5)
         r_atm_blk = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp32", kernel="block", atm=True, rcut3=10.0, device="gpu").compute(n_if, p_if, c_if, pbc_if)
         report("ATM kernel auto matches block |dF|", np.abs(r_atm_auto["forces"] - r_atm_blk["forces"]).max(), 1e-5)
 
@@ -462,7 +492,7 @@ def run_suite(device="gpu"):
         ref_b3 = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", kernel="thread", device="gpu").compute(n_if, p_if, c_if, pbc_if)
         d_b3 = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp32", kernel="auto", device="gpu")
         for step in range(300):
-            r_b3 = d_b3.compute(n_if, p_if, c_if, pbc_if, energy=(step % 5 == 0))
+            d_b3.compute(n_if, p_if, c_if, pbc_if, energy=(step % 5 == 0))
             if not d_b3.tuning:
                 break
         report("B3 kernel auto converges with mixed energy=T/F (<300 calls)", 0.0 if not d_b3.tuning else 1.0, 0.5)
@@ -562,7 +592,7 @@ def run_suite(device="gpu"):
     if device == "gpu":
         print("B1 / B2 GPU autotuner checks")
         report("B1 fp32 auto vdw_cap in {0, 1}", 0.0 if d_tune.vdw_cap in (0, 1) else 1.0, 0.5)
-        # Tile interface_ppp 3x3x1 (~9,018 atoms) so RTX 4090 selects tpa <= 32 and actually runs the B1 mb_left trial
+        # Tile interface_ppp 3x3x1 (~9,018 atoms) so RTX 4090 selects tpa <= 32 and actually runs the B1 cap_trials_left trial
         shifts_b1 = [ix * c_if[0] + iy * c_if[1] for ix in range(3) for iy in range(3)]
         n_b1 = np.tile(n_if, len(shifts_b1))
         p_b1 = np.concatenate([p_if + sh for sh in shifts_b1])

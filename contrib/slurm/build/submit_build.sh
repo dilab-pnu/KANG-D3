@@ -32,6 +32,10 @@ case "$engine" in
   sym)
     orig=$(kangd3_sym_orig_dir "$arch")
     new=$(kangd3_sym_dir "$arch")
+    if [ "$(readlink -m "$orig")" = "$(readlink -m "$new")" ] && [ "${KANGD3_ALLOW_INPLACE:-0}" != 1 ]; then
+      echo "ERROR: refusing to patch sym source in place ($orig). Set KANGD3_SYM_DIR to a new path or KANGD3_ALLOW_INPLACE=1." >&2
+      exit 1
+    fi
     [ -d "$orig/lammps-src/cmake" ] && [ -d "$orig/symmetrix-src" ] || { echo "sources not found under $orig"; exit 1; }
     mkdir -p "$new"
     [ -d "$new/lammps-src" ] || { echo "copying $orig/lammps-src -> $new/lammps-src"; cp -a "$orig/lammps-src" "$new/lammps-src"; }
@@ -39,7 +43,7 @@ case "$engine" in
     tar --exclude='build-lammps-*' --exclude='build-[0-9a-f]*' \
       -cf "$new/source.tar.tmp" -C "$orig" symmetrix-src -C "$new" lammps-src
     mv "$new/source.tar.tmp" "$new/source.tar"
-    if [ "${KANGD3_CUDA_LOCAL:-1}" = 1 ]; then
+    if [ "${KANGD3_CUDA_LOCAL:-0}" = 1 ]; then
       ctar=$(kangd3_cuda_tar)
       if [ ! -s "$ctar" ] || [ "$KANGD3_CUDA_HOME/bin/nvcc" -nt "$ctar" ]; then
         echo "packing $KANGD3_CUDA_HOME -> $ctar (without nsight, nvvp, sanitizer; delete the tar to repack)"

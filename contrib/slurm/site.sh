@@ -1,14 +1,15 @@
+# shellcheck shell=bash
 # Site configuration for SLURM helper scripts in contrib/slurm/.
 # Override any variable in the environment, or copy this file and set KANGD3_SITE.
 
 # Locations
 : "${KANGD3_LMP:=$HOME/lammps}"
-: "${KANGD3_IF:=$KANGD3_LMP}"
+: "${KANGD3_LMP_BASE:=${KANGD3_IF:-$KANGD3_LMP}}"
 
-kangd3_mliap_orig_src() { echo "${KANGD3_MLIAP_ORIG_SRC:-$KANGD3_IF/mliap/builds/$1/src}"; }
+kangd3_mliap_orig_src() { echo "${KANGD3_MLIAP_ORIG_SRC:-$KANGD3_LMP_BASE/mliap/builds/$1/src}"; }
 kangd3_mliap_dir()      { echo "${KANGD3_MLIAP_DIR:-$KANGD3_LMP/builds/mliap-$1}"; }
-kangd3_sym_dir()        { echo "${KANGD3_SYM_DIR:-$KANGD3_LMP/builds/sym-${KANGD3_SYM_VER:-0.1.2}-$1}"; }
-kangd3_sym_orig_dir()   { kangd3_sym_dir "$1"; }
+kangd3_sym_orig_dir()   { echo "${KANGD3_SYM_ORIG_DIR:-$KANGD3_LMP/builds/sym-${KANGD3_SYM_VER:-0.1.2}-$1}"; }
+kangd3_sym_dir()        { echo "${KANGD3_SYM_DIR:-$KANGD3_LMP/builds/sym-kang-${KANGD3_SYM_VER:-0.2.0}-$1}"; }
 
 # Models
 kangd3_mliap_model()    { echo "${KANGD3_MLIAP_MODEL:-$KANGD3_LMP/models/mace-mh-0-omat-mliap-f32.pt}"; }
@@ -54,7 +55,7 @@ kangd3_load_env() {
         conda activate "$1"
     fi
     local kv
-    for kv in $KANGD3_MPI_ENV; do export "$kv"; done
+    for kv in $KANGD3_MPI_ENV; do export "${kv?}"; done
     export OMP_NUM_THREADS=1
 }
 

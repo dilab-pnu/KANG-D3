@@ -1,7 +1,7 @@
 {
   "title": "KANG-D3: Kernel-Accelerated, N-linear GPU DFT-D3 for LAMMPS and Python",
   "upload_type": "software",
-  "description": "Neighbor-list-free single-GPU implementation of finite-cutoff two-body DFT-D3 dispersion with optional tiled three-body Axilrod-Teller-Muto (ATM) support for LAMMPS and Python/ASE.",
+  "description": "Neighbor-list-free single-GPU implementation of finite-cutoff two-body DFT-D3 dispersion with optional tiled three-body Axilrod-Teller-Muto (ATM) support, zero-copy PyTorch CUDA (D3.compute_torch), and Kokkos LAMMPS (d3/kang/kk) integration.",
   "license": "GPL-2.0-only",
   "creators": [
     {

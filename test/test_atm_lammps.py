@@ -25,13 +25,13 @@ BAR_EV_A3 = 1.0 / 1.602176634e6          # bar -> eV/A^3
 
 def run_lmp(z, pos, cell, args, tag, workdir):
     data, inp, dump, log = (os.path.join(workdir, f'_{tag}.{x}') for x in ('data', 'in', 'dump', 'log'))
-    with open(data, 'w') as f:
+    with open(data, 'w', encoding='utf-8') as f:
         f.write('LAMMPS data\n\n%d atoms\n1 atom types\n\n0 %.16g xlo xhi\n0 %.16g ylo yhi\n0 %.16g zlo zhi\n'
                 '%.16g %.16g %.16g xy xz yz\n\nMasses\n\n1 26.98\n\nAtoms\n\n' %
                 (len(z), cell[0, 0], cell[1, 1], cell[2, 2], cell[1, 0], cell[2, 0], cell[2, 1]))
         for i, p in enumerate(pos):
             f.write('%d 1 %.16g %.16g %.16g\n' % (i + 1, *p))
-    with open(inp, 'w') as f:
+    with open(inp, 'w', encoding='utf-8') as f:
         f.write(f'units metal\nboundary p p p\natom_style atomic\nread_data {data}\n'
                 f'pair_style d3/kang bj pbe {args}\npair_coeff * * Al\n'
                 'thermo_style custom step pe pxx pyy pzz pxy pxz pyz\nthermo_modify format float %.15g\n'
@@ -41,10 +41,12 @@ def run_lmp(z, pos, cell, args, tag, workdir):
 
 
 def read(dump, log):
-    lines = open(dump).read().splitlines()
+    with open(dump, encoding='utf-8') as f:
+        lines = f.read().splitlines()
     i = lines.index(next(l for l in lines if l.startswith('ITEM: ATOMS'))) + 1
     f = np.array([l.split()[1:4] for l in lines[i:]], dtype=float)
-    ll = open(log).read().splitlines()
+    with open(log, encoding='utf-8') as f_log:
+        ll = f_log.read().splitlines()
     k = next(j for j, l in enumerate(ll) if l.strip().startswith('Step')) + 1
     v = np.array(ll[k].split(), dtype=float)
     return v[1], f, v[2:]
@@ -53,7 +55,6 @@ def read(dump, log):
 def main():
     z, pos, cell, _ = struct_triclinic_small()
     ok = True
-    vol = abs(np.linalg.det(cell))
     print(f'{"case":28s} {"dE/E":>9s} {"dF/Fmax":>9s} {"dP/Pmax":>9s}')
     with tempfile.TemporaryDirectory() as workdir:
         for name, args, cn, atm, rc3 in [
@@ -71,7 +72,11 @@ def main():
             ok &= err[0] < 1e-12 and err[1] < 1e-9 and err[2] < 1e-6
             print(f'{name:28s} {err[0]:9.1e} {err[1]:9.1e} {err[2]:9.1e}')
         r, _, log = run_lmp(z, pos, cell, 'cutoff 50.2 cn_cutoff 20.0 rcut3 25.0 three_body yes precision fp64', 'b', workdir)
-        text = r.stdout + r.stderr + (open(log).read() if os.path.exists(log) else '')
+        log_text = ''
+        if os.path.exists(log):
+            with open(log, encoding='utf-8') as f_log:
+                log_text = f_log.read()
+        text = r.stdout + r.stderr + log_text
         bad = r.returncode != 0 and 'rcut3' in text
         if not bad:
             print('  returncode', r.returncode, '|', text[-400:])

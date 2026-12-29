@@ -1,4 +1,4 @@
-include LICENSE README.md README.ko.md CITATION.cff install.sh
+include LICENSE README.md CITATION.cff install.sh
 graft src
 graft lib
 graft docs

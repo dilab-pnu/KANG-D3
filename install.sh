@@ -45,10 +45,17 @@ MARK='# KANG-D3 pair d3/kang'
 # pair_d3_kang.cu is compiled with fused multiply-add (--fmad=true: up to 6 % faster on an RTX 4090,
 # same fp32 accuracy against fp64). KANGD3_FMAD=false bash install.sh ... switches it off.
 FMAD=${KANGD3_FMAD:-true}
+case "$FMAD" in
+    true|false) ;;
+    *) echo "ERROR: KANGD3_FMAD must be true or false (got '$FMAD')" >&2; exit 1 ;;
+esac
 apply_fmad() {
     local tmp="$CM.tmp_kangd3"
-    sed -E "s/--fmad=(true|false);--expt-relaxed-constexpr/--fmad=$FMAD;--expt-relaxed-constexpr/" "$CM" > "$tmp"
-    mv "$tmp" "$CM"
+    if ! sed -E "/^# KANG-D3 pair d3\/kang/,\$ s/--fmad=(true|false);--expt-relaxed-constexpr/--fmad=$FMAD;--expt-relaxed-constexpr/" "$CM" > "$tmp" ||
+       ! mv "$tmp" "$CM"; then
+        rm -f "$tmp"
+        return 1
+    fi
     echo "pair_d3_kang.cu: --fmad=$FMAD"
 }
 if grep -qF "$MARK" "$CM"; then
@@ -80,29 +87,29 @@ elif grep -qE '\$\{LAMMPS_SOURCE_DIR\}(/\*\.cu|/[^/)]*\]\*\.cu)"?\)' "$CM"; then
     echo "CMakeLists.txt globs src/*.cu: nothing to add."
 else
     cp "$CM" "$CM.bak_kangd3"
-    cat >> "$CM" <<'CMAKE'
+    cat >> "$CM" <<CMAKE
 
 # KANG-D3 pair d3/kang
 # GPU DFT-D3 pair style (https://github.com/dilab-pnu/KANG-D3). Needs a CUDA compiler;
 # auto-detects the local GPU via nvidia-smi when available, otherwise set -D CMAKE_CUDA_ARCHITECTURES=<arch> or CUDAARCHS=<arch>.
 if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES OR CMAKE_CUDA_ARCHITECTURES STREQUAL "")
-  if(DEFINED ENV{KANGD3_CUDA_ARCH} AND NOT "$ENV{KANGD3_CUDA_ARCH}" STREQUAL "")
-    string(REGEX REPLACE "^sm_?" "" _kangd3_arch "$ENV{KANGD3_CUDA_ARCH}")
-    set(CMAKE_CUDA_ARCHITECTURES "${_kangd3_arch}")
-  elseif(DEFINED ENV{CUDAARCHS} AND NOT "$ENV{CUDAARCHS}" STREQUAL "")
-    set(CMAKE_CUDA_ARCHITECTURES "$ENV{CUDAARCHS}")
+  if(DEFINED ENV{KANGD3_CUDA_ARCH} AND NOT "\$ENV{KANGD3_CUDA_ARCH}" STREQUAL "")
+    string(REGEX REPLACE "^sm_?" "" _kangd3_arch "\$ENV{KANGD3_CUDA_ARCH}")
+    set(CMAKE_CUDA_ARCHITECTURES "\${_kangd3_arch}")
+  elseif(DEFINED ENV{CUDAARCHS} AND NOT "\$ENV{CUDAARCHS}" STREQUAL "")
+    set(CMAKE_CUDA_ARCHITECTURES "\$ENV{CUDAARCHS}")
   else()
     find_program(_KANGD3_NVIDIA_SMI nvidia-smi)
     if(_KANGD3_NVIDIA_SMI)
       execute_process(
-        COMMAND "${_KANGD3_NVIDIA_SMI}" --query-gpu=compute_cap --format=csv,noheader
+        COMMAND "\${_KANGD3_NVIDIA_SMI}" --query-gpu=compute_cap --format=csv,noheader
         OUTPUT_VARIABLE _KANGD3_CC
         OUTPUT_STRIP_TRAILING_WHITESPACE
         ERROR_QUIET
       )
-      if(_KANGD3_CC MATCHES "^([0-9]+)\\.([0-9]+)")
-        set(CMAKE_CUDA_ARCHITECTURES "${CMAKE_MATCH_1}${CMAKE_MATCH_2}")
-        message(STATUS "KANG-D3: auto-detected GPU architecture sm_${CMAKE_CUDA_ARCHITECTURES} via nvidia-smi")
+      if(_KANGD3_CC MATCHES "^([0-9]+)\\\\.([0-9]+)")
+        set(CMAKE_CUDA_ARCHITECTURES "\${CMAKE_MATCH_1}\${CMAKE_MATCH_2}")
+        message(STATUS "KANG-D3: auto-detected GPU architecture sm_\${CMAKE_CUDA_ARCHITECTURES} via nvidia-smi")
       endif()
     endif()
   endif()
@@ -114,16 +121,16 @@ if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES OR CMAKE_CUDA_ARCHITECTURES STREQUAL "")
 endif()
 enable_language(CUDA)
 find_package(CUDAToolkit REQUIRED)
-target_sources(lammps PRIVATE ${LAMMPS_SOURCE_DIR}/pair_d3_kang.cu)
+target_sources(lammps PRIVATE \${LAMMPS_SOURCE_DIR}/pair_d3_kang.cu)
 set_property(TARGET lammps PROPERTY CUDA_STANDARD 17)
 if(CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA")
-  set_source_files_properties(${LAMMPS_SOURCE_DIR}/pair_d3_kang.cu
-    PROPERTIES COMPILE_OPTIONS "--fmad=false;--expt-relaxed-constexpr")
+  set_source_files_properties(\${LAMMPS_SOURCE_DIR}/pair_d3_kang.cu
+    PROPERTIES COMPILE_OPTIONS "--fmad=$FMAD;--expt-relaxed-constexpr")
 endif()
 target_link_libraries(lammps PRIVATE CUDA::cudart)
 CMAKE
-    apply_fmad
     echo "CMakeLists.txt: appended a block that enables CUDA and builds pair_d3_kang.cu (backup: $CM.bak_kangd3)."
+    echo "pair_d3_kang.cu: --fmad=$FMAD"
     echo "Configure with -D CMAKE_CUDA_ARCHITECTURES=<arch>, e.g. 89 for RTX 4090."
 fi
 echo "Re-run cmake and rebuild LAMMPS."

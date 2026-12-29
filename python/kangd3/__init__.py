@@ -387,8 +387,8 @@ class D3:
         return self
 
     @staticmethod
-    def _box_device(cell, pbc):
-        """Compute (lattice, origin, pbc) on host without touching GPU atom positions."""
+    def _prepare_cell(cell, pbc):
+        """Validate pbc and cell and complete missing non-periodic axes for mixed periodicity."""
         pbc_arr = np.asarray(pbc)
         if pbc_arr.ndim == 0:
             pbc_vals = np.repeat(pbc_arr.reshape(1), 3)
@@ -440,11 +440,9 @@ class D3:
                             cn = np.linalg.norm(cross_v)
                             if cn >= 1e-8:
                                 lat[a_mis] = cross_v / cn
-        if abs(np.linalg.det(lat)) < 1e-8:
-            if pbcv.any():
-                raise ValueError("a periodic system needs a cell with non-zero volume")
-            return np.eye(3, dtype=np.float64), np.zeros(3, dtype=np.float64), pbcv
-        return lat, np.zeros(3, dtype=np.float64), pbcv
+        if abs(np.linalg.det(lat)) < 1e-8 and pbcv.any():
+            raise ValueError("a periodic system needs a cell with non-zero volume")
+        return lat, pbcv
 
     @staticmethod
     def _box(positions, cell, pbc):
@@ -456,67 +454,15 @@ class D3:
             raise ValueError(f"positions must have shape (n, 3), got {pos.shape}")
         if not np.isfinite(pos).all():
             raise ValueError("positions must contain only finite values")
-        pbc_arr = np.asarray(pbc)
-        if pbc_arr.ndim == 0:
-            pbc_vals = np.repeat(pbc_arr.reshape(1), 3)
-        elif pbc_arr.shape == (3,):
-            pbc_vals = pbc_arr
-        else:
-            raise ValueError(f"pbc must be a bool or sequence of length 3, got shape {pbc_arr.shape}")
-        if pbc_vals.dtype == np.bool_:
-            pbc = pbc_vals.copy()
-        elif np.issubdtype(pbc_vals.dtype, np.integer) and np.all((pbc_vals == 0) | (pbc_vals == 1)):
-            pbc = pbc_vals.astype(bool)
-        else:
-            raise ValueError(f"pbc flags must be booleans or 0/1 integers, got {pbc_arr!r}")
-        if cell is None:
-            lat = np.zeros((3, 3), dtype=np.float64)
-        else:
-            lat = np.array(cell, dtype=np.float64)
-            if lat.shape != (3, 3):
-                raise ValueError(f"cell must have shape (3, 3), got {lat.shape}")
-            if not np.isfinite(lat).all():
-                raise ValueError("cell must contain only finite values")
-        if pbc.any() and not pbc.all():
-            per_idx = [d for d in range(3) if pbc[d]]
-            non_idx = [d for d in range(3) if not pbc[d]]
-            if any(np.linalg.norm(lat[d]) < 1e-8 for d in non_idx):
-                if len(per_idx) == 2:
-                    nrm = np.cross(lat[per_idx[0]], lat[per_idx[1]])
-                    nlen = np.linalg.norm(nrm)
-                    if nlen >= 1e-8 and np.linalg.norm(lat[non_idx[0]]) < 1e-8:
-                        lat[non_idx[0]] = nrm / nlen
-                elif len(per_idx) == 1:
-                    v0 = lat[per_idx[0]]
-                    v0n = np.linalg.norm(v0)
-                    if v0n >= 1e-8:
-                        a0, a1 = non_idx
-                        n0 = np.linalg.norm(lat[a0]) < 1e-8
-                        n1 = np.linalg.norm(lat[a1]) < 1e-8
-                        if n0 and n1:
-                            e0 = v0 / v0n
-                            trial = np.eye(3)[int(np.argmin(np.abs(e0)))]
-                            e1 = np.cross(e0, trial)
-                            e1 /= np.linalg.norm(e1)
-                            lat[a0] = e1
-                            lat[a1] = np.cross(e0, e1)
-                        elif n0 != n1:
-                            a_mis = a0 if n0 else a1
-                            a_sup = a1 if n0 else a0
-                            cross_v = np.cross(v0, lat[a_sup])
-                            cn = np.linalg.norm(cross_v)
-                            if cn >= 1e-8:
-                                lat[a_mis] = cross_v / cn
+        lat, pbcv = D3._prepare_cell(cell, pbc)
         margin = 1.0
         if abs(np.linalg.det(lat)) < 1e-8:
-            if pbc.any():
-                raise ValueError("a periodic system needs a cell with non-zero volume")
             if len(pos) == 0:
-                return np.eye(3, dtype=np.float64), np.zeros(3, dtype=np.float64), pbc
+                return np.eye(3, dtype=np.float64), np.zeros(3, dtype=np.float64), pbcv
             lo, hi = pos.min(axis=0) - margin, pos.max(axis=0) + margin
-            return np.diag(hi - lo), lo, pbc
+            return np.diag(hi - lo), lo, pbcv
         origin = np.zeros(3, dtype=np.float64)
-        return lat, origin, pbc
+        return lat, origin, pbcv
 
     def compute(self, numbers, positions, cell=None, pbc=False, atom_energies=False, energy=True):
         """numbers: atomic numbers [n]; positions [n,3] Angstrom; cell [3,3] rows (Angstrom);
@@ -639,7 +585,10 @@ class D3:
 
         dev = positions.device
         dev_idx = dev.index if dev.index is not None else torch.cuda.current_device()
-        lat, origin, pbcv = self._box_device(cell, pbc)
+        lat, pbcv = self._prepare_cell(cell, pbc)
+        if abs(np.linalg.det(lat)) < 1e-8:
+            lat = np.eye(3, dtype=np.float64)
+        origin = np.zeros(3, dtype=np.float64)
 
         if n == 0:
             if isinstance(numbers, torch.Tensor):
