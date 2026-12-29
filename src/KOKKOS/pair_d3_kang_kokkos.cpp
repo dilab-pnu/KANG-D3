@@ -78,6 +78,23 @@ PairD3KangKokkos<DeviceType>::~PairD3KangKokkos() {
 /* ---------------------------------------------------------------------- */
 
 template<class DeviceType>
+void PairD3KangKokkos<DeviceType>::settings(int narg, char **arg) {
+    PairD3Kang::settings(narg, arg);
+#ifdef LMP_KOKKOS_GPU
+    if (use_gpu == 0 && is_cuda_device_v<DeviceType>())
+        error->all(FLERR,
+                   "pair d3/kang/kk: device cpu is not supported; use pair_style d3/kang ... device cpu "
+                   "(or d3/kang/kk/host on CUDA Kokkos builds)");
+#else
+    if (use_gpu == 0)
+        error->all(FLERR,
+                   "pair d3/kang/kk: device cpu is not supported; use pair_style d3/kang ... device cpu");
+#endif
+}
+
+/* ---------------------------------------------------------------------- */
+
+template<class DeviceType>
 void PairD3KangKokkos<DeviceType>::init_style() {
     PairD3Kang::init_style();
 #ifdef KOKKOS_ENABLE_CUDA

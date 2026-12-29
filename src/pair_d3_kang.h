@@ -8,8 +8,9 @@
    KANG-D3: Kernel-Accelerated, N-linear GPU DFT-D3, https://github.com/dilab-pnu/KANG-D3
 
    pair_style d3/kang damping functional [cutoff R] [cn_cutoff R] [precision fp32|fp64]
-                      [kernel auto|block|thread] [threads_per_atom N] [cell W] [prune auto|yes|no]
-                      [retune yes|no] [math strict|fast] [three_body yes|no] [rcut3 R] [timing yes|no]
+                      [device gpu|cpu] [kernel auto|block|thread] [threads_per_atom N] [cell W]
+                      [prune auto|yes|no] [retune yes|no] [math strict|fast] [three_body yes|no]
+                      [rcut3 R] [timing yes|no]
    pair_coeff * * element1 element2 ...
 
    Cutoffs in Angstrom, defaults as in VASP (50.2, 20.0).
@@ -50,6 +51,7 @@ class PairD3Kang : public Pair {
     int damping;          // kangd3::DAMP_* request code: zero, BJ, zerom, bjm
     std::string functional;
     int use_fp64;         // 0 = single precision kernels, 1 = double precision kernels
+    int use_gpu;          // 1 = CUDA GPU (default), 0 = host CPU (OpenMP)
     int kernel_mode;      // 0 = thread, 1 = block, 2 = auto (default)
     int tpa_fixed;        // threads per atom from the keyword threads_per_atom (0 = not set)
     double cell_width;    // target cell width in Angstrom; <= 0 means automatic

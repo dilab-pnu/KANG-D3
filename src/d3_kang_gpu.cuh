@@ -19,10 +19,19 @@
 #ifndef KANGD3_GPU_CUH
 #define KANGD3_GPU_CUH
 
+#if defined(KANGD3_CPU_ONLY) && KANGD3_CPU_ONLY != 1
+#error "KANGD3_CPU_ONLY must be undefined or set to 1"
+#endif
+#if defined(KANGD3_CPU_ONLY) && defined(__CUDACC__)
+#error "KANGD3_CPU_ONLY cannot be combined with a CUDA compiler (__CUDACC__)"
+#endif
+
 #include <type_traits>
+#ifndef KANGD3_CPU_ONLY
 #include <cuda_runtime.h>
 #ifdef __CUDACC__
 #include <cub/cub.cuh>
+#endif
 #endif
 
 #include <algorithm>
@@ -37,10 +46,17 @@
 #include <string>
 #include <vector>
 
+constexpr int KANGD3_BLOCK = 128;        // block size for 1 < tpa <= 128
+constexpr int KANGD3_BLOCK_BIG = 512;    // block size for tpa = 256, 512 (small systems)
+constexpr int KANGD3_MAX_TPA = KANGD3_BLOCK_BIG;
+constexpr int KANGD3_ATM_BLOCK = 128;    // threads per block (ATM)
+constexpr int KANGD3_ATM_TILE = 128;     // neighbors per shared-memory tile (ATM)
+
 namespace kangd3 {
 
 using ErrorFn = std::function<void(const std::string &)>;
 
+#ifndef KANGD3_CPU_ONLY
 inline void cuda_check(cudaError_t err, const char *what, const ErrorFn &on_error) {
     if (err != cudaSuccess) on_error(std::string("CUDA error in ") + what + ": " + cudaGetErrorString(err));
 }
@@ -91,6 +107,7 @@ struct DevBuf {
         cap = 0;
     }
 };
+#endif    // KANGD3_CPU_ONLY
 
 // host array using page-locked (pinned) memory when GPU transfers are active, plain heap otherwise
 template <typename T>
@@ -122,9 +139,13 @@ struct HostBuf {
         release();
         const size_t want = n + n / 8 + 16;
         if (want_pinned) {
+#ifndef KANGD3_CPU_ONLY
             cuda_check(cudaHostAlloc(reinterpret_cast<void **>(&p), want * sizeof(T), cudaHostAllocDefault),
                        "cudaHostAlloc", e);
             is_pinned = true;
+#else
+            e("pinned host allocation requires GPU mode (not available in CPU-only build)");
+#endif
         } else {
             p = new T[want];
             is_pinned = false;
@@ -134,8 +155,12 @@ struct HostBuf {
     }
     void release() {
         if (p) {
+#ifndef KANGD3_CPU_ONLY
             if (is_pinned) cudaFreeHost(p);
             else delete[] p;
+#else
+            delete[] p;
+#endif
         }
         p = nullptr;
         sz = 0;
@@ -157,11 +182,13 @@ struct VdwMinBlocks {
 template <typename R>
 struct DevState {
     HostArrays<R> host;
+#ifndef KANGD3_CPU_ONLY
     HostBuf<Pos4<R>> pos_pin;     // pinned host staging for per-step position upload (GPU path)
     DevBuf<Pos4<R>> pos;
     DevBuf<Pos4<R>> pos_u;        // unsorted GPU staging for CellGridGPU
     DevBuf<R> offd_cn, offd_vdw, rcov, pairpar, cn, p, dp, G, dc6i, r0c;
     DevBuf<AtmNb<R>> atm_list;    // pass 3b: neighbor lists of the resident blocks
+#endif
     std::vector<R> h_cn, h_p, h_dp, h_G, h_dc6i;      // host path work arrays
     bool host_types_ready = false;
     bool types_uploaded = false;
@@ -170,9 +197,11 @@ struct DevState {
     void release() {
         types_uploaded = false;
         dev_offsets_gen = -1;
+#ifndef KANGD3_CPU_ONLY
         pos_pin.release();
         pos.release(); pos_u.release(); offd_cn.release(); offd_vdw.release(); rcov.release(); pairpar.release();
         cn.release(); p.release(); dp.release(); G.release(); dc6i.release(); r0c.release(); atm_list.release();
+#endif
     }
 };
 
@@ -196,9 +225,14 @@ struct DeviceIO {
     int vatom_stride_atom = 6;
     int vatom_stride_comp = 1;
     bool sync_check = false;
+#ifndef KANGD3_CPU_ONLY
     cudaStream_t stream = nullptr;
+#else
+    void *stream = nullptr;
+#endif
 };
 
+#ifndef KANGD3_CPU_ONLY
 struct BoxParams {
     double orig_ang[3];
     double inv[9];
@@ -206,9 +240,11 @@ struct BoxParams {
     int nc[3];
     int periodic[3];
 };
+#endif
 
 }    // namespace kangd3
 
+#ifndef KANGD3_CPU_ONLY
 /* ---- GPU cell-list builder and device I/O kernels (zero-copy path) ---- */
 
 __device__ __forceinline__ double kangd3_dev_nan() {
@@ -515,10 +551,6 @@ __global__ void kangd3_kernel_cnforce(kangd3::View<R> v) {
    on scheduling). tpa = 128 is "kernel block"; "kernel thread" uses the one-thread kernels
    above. */
 
-constexpr int KANGD3_BLOCK = 128;        // block size for 1 < tpa <= 128
-constexpr int KANGD3_BLOCK_BIG = 512;    // block size for tpa = 256, 512 (small systems)
-constexpr int KANGD3_MAX_TPA = KANGD3_BLOCK_BIG;
-
 // Tree reduction inside each group of tpa consecutive threads; the group total ends up in
 // sh[c * B + first thread of the group]. Every thread of the block must call this.
 template <int B, int NACC>
@@ -634,8 +666,6 @@ __global__ void __launch_bounds__(B) kangd3_kernel_cnforce_warp(kangd3::View<R> 
    result does not depend on scheduling), then the threads take the first neighbor a of each triple and
    loop over the second neighbor b > a, which is read from a tile in shared memory. The block
    total is formed with the fixed reduction tree of the other kernels (no atomics, deterministic). */
-constexpr int KANGD3_ATM_BLOCK = 128;      // threads per block
-constexpr int KANGD3_ATM_TILE = 128;       // neighbors per shared-memory tile
 
 template <typename R>
 __global__ void kangd3_kernel_atm_count(kangd3::View<R> v, unsigned long long *maxcnt) {
@@ -694,6 +724,7 @@ __global__ void __launch_bounds__(KANGD3_ATM_BLOCK) kangd3_kernel_atm(kangd3::Vi
         __syncthreads();
     }
 }
+#endif    // KANGD3_CPU_ONLY
 
 namespace kangd3 {
 
@@ -846,6 +877,11 @@ class Engine {
 
     // threads the GPU keeps resident for the two-body kernel (for kernel auto)
     void init_device() {
+#ifdef KANGD3_CPU_ONLY
+        if (use_gpu)
+            on_error("GPU mode is not available in this CPU-only build; pass device=\"cpu\" / use_gpu=0");
+        return;
+#else
         if (!use_gpu) return;
         int ndev = 0;
         cuda_check(cudaGetDeviceCount(&ndev), "cudaGetDeviceCount", on_error);
@@ -873,6 +909,7 @@ class Engine {
         gpu_threads_hw = static_cast<long>(sms) * per_sm;
         gpu_dev = dev;
         gpu_fp64 = use_fp64;
+#endif
     }
 
     /* smallest power of two (1..KANGD3_MAX_TPA) with n * tpa >= thr */
@@ -958,6 +995,10 @@ class Engine {
        Angstrom, origin: box origin in Angstrom, periodic: flags per lattice direction */
     void compute(int n, const double *x, const int *type0, const double *lat, const double *origin,
                  const int *periodic) {
+#ifdef KANGD3_CPU_ONLY
+        if (use_gpu)
+            on_error("GPU mode is not available in this CPU-only build; pass device=\"cpu\" / use_gpu=0");
+#endif
         if (!dmp_set) on_error("elements or damping not set");
         if (atm && !(rthr3 > 0.0 && rthr3 <= cnthr))
             on_error("ATM cutoff must be positive and not larger than the CN cutoff");
@@ -967,17 +1008,23 @@ class Engine {
             return;
         }
         if (!types_ready) on_error("elements or damping not set");
+#ifndef KANGD3_CPU_ONLY
         if (use_gpu) {
             int cur_dev = -1;
             cuda_check(cudaGetDevice(&cur_dev), "cudaGetDevice", on_error);
             if (cur_dev != gpu_dev || gpu_fp64 != use_fp64) init_device();
         }
+#endif
         if (use_fp64) compute_impl<double>(n, x, type0, lat, origin, periodic);
         else compute_impl<float>(n, x, type0, lat, origin, periodic);
     }
 
     /* Zero-copy device-pointer entry point (GPU mode only). */
     void compute_device(int n, const DeviceIO &io, const double *lat, const double *origin, const int *periodic) {
+#ifdef KANGD3_CPU_ONLY
+        (void)n; (void)io; (void)lat; (void)origin; (void)periodic;
+        on_error("compute_device requires GPU mode (not available in CPU-only build)");
+#else
         if (!use_gpu) on_error("compute_device requires GPU mode");
         if (!dmp_set) on_error("elements or damping not set");
         if (n < 0 || static_cast<long long>(n) * MAXC > INT_MAX) on_error("atom count out of range");
@@ -1008,23 +1055,29 @@ class Engine {
         if (cur_dev != gpu_dev || gpu_fp64 != use_fp64) init_device();
         if (use_fp64) compute_device_impl<double>(n, io, lat, origin, periodic);
         else compute_device_impl<float>(n, io, lat, origin, periodic);
+#endif
     }
 
     void release() {
+#ifndef KANGD3_CPU_ONLY
         int prev_dev = -1;
         const bool switch_dev = gpu_dev >= 0 && cudaGetDevice(&prev_dev) == cudaSuccess && prev_dev != gpu_dev;
         if (switch_dev) cudaSetDevice(gpu_dev);
+#endif
         dev_offk_gen = -1;
         mon_pending = false;
         mon_pending_ev = 0;
         f_host.release(); ev_host.release();
+#ifndef KANGD3_CPU_ONLY
         h_frac_bounds.release(); h_ev_out.release(); h_err_code.release(); h_atm_cap.release();
         cxyz.release(); d_cxyz_u.release(); cell_start.release(); offk_cn.release(); offk_vdw.release(); mxc.release(); atm_maxcnt.release();
         d_type_map.release(); type_map_uploaded = false;
         d_cid_in.release(); d_cid_out.release(); d_idx_in.release(); d_order.release(); d_cell_count.release(); d_err.release();
         d_cub_temp.release(); d_frac_np.release(); d_frac_bounds.release(); d_ev_part.release(); d_ev_out.release();
         c6ref.release(); cnref.release(); f.release(); ev.release();
+#endif
         sf.release(); sd.release();
+#ifndef KANGD3_CPU_ONLY
         if (ev0) cudaEventDestroy(ev0);
         if (ev1) cudaEventDestroy(ev1);
         ev0 = ev1 = nullptr;
@@ -1032,6 +1085,11 @@ class Engine {
         gpu_fp64 = -1;
         gpu_sms = 1;
         if (switch_dev) cudaSetDevice(prev_dev);
+#else
+        gpu_dev = -1;
+        gpu_fp64 = -1;
+        gpu_sms = 1;
+#endif
     }
 
   private:
@@ -1045,7 +1103,9 @@ class Engine {
     int climb_dir = 0;
     std::vector<int> cand;
     std::vector<float> cand_ms;
+#ifndef KANGD3_CPU_ONLY
     cudaEvent_t ev0 = nullptr, ev1 = nullptr;
+#endif
 
     // cell width measurement (outer loop around the threads-per-atom measurement)
     // base grid {0.5, 0.4, 0.25}; conditional monotonic extension to 0.20 when 0.25 beats {0.5, 0.4} by >= 2% (!atm)
@@ -1314,6 +1374,7 @@ class Engine {
     CellGrid grid;
     bool types_ready = false;
 
+#ifndef KANGD3_CPU_ONLY
     DevBuf<int> cxyz, d_cxyz_u, cell_start, offk_cn, offk_vdw, mxc, d_type_map;
     DevBuf<int> d_cid_in, d_cid_out, d_idx_in, d_order, d_cell_count, d_err;
     DevBuf<unsigned char> d_cub_temp;
@@ -1323,6 +1384,7 @@ class Engine {
     HostBuf<unsigned long long> h_atm_cap;
     DevBuf<unsigned long long> atm_maxcnt;
     DevBuf<double> c6ref, cnref, f, ev;
+#endif
     DevState<float> sf;
     DevState<double> sd;
     DevState<float> &state(float *) { return sf; }
@@ -1351,6 +1413,7 @@ class Engine {
         v.noff_vdw = static_cast<int>(grid.offk_vdw.size() / 3);
     }
 
+#ifndef KANGD3_CPU_ONLY
     void ensure_timing_events(const ErrorFn &e) {
         if (!ev0) {
             cudaEvent_t tmp = nullptr;
@@ -1493,6 +1556,7 @@ class Engine {
             if (cudaMemGetInfo(&fr, &tot) == cudaSuccess) dev_mem_used_mib = static_cast<long>((tot - fr) >> 20);
         }
     }
+#endif    // KANGD3_CPU_ONLY
 
     template <typename R>
     void compute_impl(int n, const double *x, const int *type0, const double *lat, const double *origin,
@@ -1515,6 +1579,7 @@ class Engine {
             grid.build(n, x, type0, lat, origin, periodic, rthr, cnthr, current_width(), type_map.data(), nt_user);
         } while (width_duplicate());
         if (use_gpu) {
+#ifndef KANGD3_CPU_ONLY
             st.pos_pin.resize(static_cast<size_t>(grid.n), true, e);
             for (int s = 0; s < grid.n; s++) {
                 const size_t k = 3 * static_cast<size_t>(s);
@@ -1528,6 +1593,9 @@ class Engine {
                 st.host.offd_vdw.swap(d_vdw);
                 st.host.offsets_gen = grid.offsets_gen;
             }
+#else
+            e("GPU mode is not available in this CPU-only build; pass device=\"cpu\" / use_gpu=0");
+#endif
         } else {
             st.host.set_geometry(grid);
         }
@@ -1614,6 +1682,10 @@ class Engine {
             return;
         }
 
+#ifdef KANGD3_CPU_ONLY
+        e("GPU mode is not available in this CPU-only build; pass device=\"cpu\" / use_gpu=0");
+    }
+#else
         /* ---- upload ---- */
         if (!st.types_uploaded) {
             st.rcov.upload(st.host.rcov, e);
@@ -1701,7 +1773,9 @@ class Engine {
         update_dev_mem_used_mib();
         record(t0, t1, t2, t3, t4, t5, t6, t7, v, measuring);
     }
+#endif    // KANGD3_CPU_ONLY
 
+#ifndef KANGD3_CPU_ONLY
     template <typename R>
     void compute_device_impl(int n, const DeviceIO &io, const double *lat_ang, const double *origin_ang,
                              const int *periodic_in) {
@@ -2060,6 +2134,7 @@ class Engine {
         update_dev_mem_used_mib();
         record(t0, t1, t2, t3, t4, t5, t6, t7, v, measuring);
     }
+#endif    // KANGD3_CPU_ONLY
 
     template <typename TP, typename R>
     void record(TP t0, TP t1, TP t2, TP t3, TP t4, TP t5, TP t6, TP t7, const View<R> &v, bool tuning) {

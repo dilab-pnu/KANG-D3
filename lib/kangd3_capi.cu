@@ -55,6 +55,14 @@ void validate_box_and_set_rthr3(kangd3_calc *c, const double *lattice, const dou
 
 extern "C" {
 
+int kangd3_has_cuda(void) {
+#ifdef KANGD3_CPU_ONLY
+    return 0;
+#else
+    return 1;
+#endif
+}
+
 kangd3_calc *kangd3_new(void) {
     try {
         return new kangd3_calc;
@@ -96,6 +104,10 @@ int kangd3_set_options(kangd3_calc *c, int fp64, int kernel, int threads_per_ato
     return guarded(c, [&] {
         if ((fp64 != 0 && fp64 != 1) || (use_gpu != 0 && use_gpu != 1))
             throw std::runtime_error("fp64 and use_gpu must be 0 or 1");
+#ifdef KANGD3_CPU_ONLY
+        if (use_gpu != 0)
+            throw std::runtime_error("GPU mode is not available in this CPU-only build; pass device=\"cpu\" / use_gpu=0");
+#endif
         if (kernel < 0 || kernel > 2) throw std::runtime_error("kernel must be 0 (thread), 1 (block) or 2 (auto)");
         const int t = threads_per_atom;
         if (t != 0 && (t < 1 || t > KANGD3_MAX_TPA || (t & (t - 1)) != 0))
@@ -157,6 +169,10 @@ int kangd3_compute(kangd3_calc *c, int n, const double *positions, const int *ty
         if (n < 0 || (n > 0 && (!positions || !types))) throw std::runtime_error("no atoms given");
         if (static_cast<long long>(n) * kangd3::MAXC > INT_MAX) throw std::runtime_error("atom count out of range");
         kangd3::Engine &g = c->eng;
+#ifdef KANGD3_CPU_ONLY
+        if (g.use_gpu)
+            throw std::runtime_error("GPU mode is not available in this CPU-only build; pass device=\"cpu\" / use_gpu=0");
+#endif
         if (n > 0 && !g.ready()) throw std::runtime_error("elements or damping not set");
         validate_box_and_set_rthr3(c, lattice, origin, pbc);
         for (size_t k = 0; k < 3 * static_cast<size_t>(n); k++)
@@ -215,6 +231,15 @@ int kangd3_compute_device(
         constexpr int ALL_FLAGS = KANGD3_DEV_POS_FP32 | KANGD3_DEV_FORCE_FP32 | KANGD3_DEV_ACCUMULATE |
                                   KANGD3_DEV_TYPE_1BASED | KANGD3_DEV_EV_ON_DEVICE | KANGD3_DEV_SYNC_CHECK;
         if (flags & ~ALL_FLAGS) throw std::runtime_error("unknown flags in kangd3_compute_device");
+#ifdef KANGD3_CPU_ONLY
+        (void)d_positions; (void)pos_stride_atom; (void)pos_stride_comp; (void)d_types;
+        (void)lattice; (void)origin; (void)pbc; (void)out_energy; (void)d_forces;
+        (void)force_stride_atom; (void)force_stride_comp; (void)out_virial;
+        (void)d_atom_energy; (void)d_atom_virial; (void)vatom_stride_atom; (void)vatom_stride_comp;
+        (void)cuda_stream; (void)n;
+        throw std::runtime_error("kangd3_compute_device requires GPU mode (not available in CPU-only build)");
+#else
+        if (!c->eng.use_gpu) throw std::runtime_error("kangd3_compute_device requires GPU mode");
         if (n < 0 || (n > 0 && (!d_positions || !d_types))) throw std::runtime_error("no device atoms given");
         if (!lattice || !origin || !pbc) throw std::runtime_error("lattice, origin and pbc are required");
         if (n > 0 && (pos_stride_atom <= 0 || pos_stride_comp <= 0))
@@ -245,7 +270,6 @@ int kangd3_compute_device(
         }
         validate_box_and_set_rthr3(c, lattice, origin, pbc);
         kangd3::Engine &g = c->eng;
-        if (!g.use_gpu) throw std::runtime_error("kangd3_compute_device requires GPU mode");
         kangd3::DeviceIO io;
         io.d_pos = d_positions;
         io.pos_stride_atom = pos_stride_atom;
@@ -268,6 +292,7 @@ int kangd3_compute_device(
         io.sync_check = (flags & KANGD3_DEV_SYNC_CHECK) != 0;
         io.stream = static_cast<cudaStream_t>(cuda_stream);
         g.compute_device(n, io, lattice, origin, pbc);
+#endif
     });
 }
 

@@ -36,6 +36,7 @@ class PairD3KangKokkos : public PairD3Kang {
     ~PairD3KangKokkos() override;
 
     void compute(int, int) override;
+    void settings(int, char **) override;
     void init_style() override;
 
   protected:

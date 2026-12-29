@@ -1,18 +1,20 @@
-"""KANG-D3 from Python: the same GPU DFT-D3 code as LAMMPS pair_style d3/kang.
+"""KANG-D3 from Python: the same DFT-D3 code as LAMMPS pair_style d3/kang (GPU by default; opt-in CPU-only build available).
 
     from kangd3 import D3
-    d3 = D3(damping="bj", functional="pbe")                 # cutoffs 50.2 / 20.0 A (VASP)
+    d3 = D3(damping="bj", functional="pbe")                 # cutoffs 50.2 / 20.0 A (VASP), GPU by default
     res = d3.compute(numbers, positions, cell, pbc)          # Angstrom in
     res["energy"], res["forces"], res["virial"], res["stress"]   # eV, eV/A, eV, eV/A^3
+    # CPU-only builds (KANGD3_CPU_ONLY=1 / -DKANGD3_CUDA=OFF) require explicit device="cpu":
+    # d3_cpu = D3(damping="bj", functional="pbe", device="cpu")
     # Zero-copy PyTorch CUDA path (no host round-trip for GPU positions/forces):
     # res_gpu = d3.compute_torch(numbers_gpu, positions_gpu, cell, pbc)
 
     from kangd3 import KangD3Calculator                      # ASE calculator
     atoms.calc = KangD3Calculator(functional="pbe")
 
-The shared library libkangd3.so is looked up in $KANGD3_LIB, next to this file, then on the
+The shared library libkangd3 is looked up in $KANGD3_LIB, next to this file, then on the
 system library path. Build it with:  cmake -S lib -B build-lib -D CMAKE_CUDA_ARCHITECTURES=89
-&& cmake --build build-lib
+&& cmake --build build-lib  (or pass -DKANGD3_CUDA=OFF explicitly for a CPU-only build).
 
 GNU General Public License version 2. Author: Huiyeol Lee, polar2251@pusan.ac.kr
 """
@@ -26,7 +28,7 @@ from pathlib import Path
 import numpy as np
 
 __version__ = "0.2.0"
-__all__ = ["D3", "KangD3Calculator", "load_library", "__version__"]
+__all__ = ["D3", "KangD3Calculator", "has_cuda", "load_library", "__version__"]
 
 _KERNELS = {"thread": 0, "block": 1, "auto": 2}
 _DEV_POS_FP32 = 1 << 0
@@ -49,6 +51,9 @@ def _configure_lib(lib):
         def from_param(obj):
             return None if obj is None else dp.from_param(obj)
 
+    if hasattr(lib, "kangd3_has_cuda"):
+        lib.kangd3_has_cuda.argtypes = []
+        lib.kangd3_has_cuda.restype = ctypes.c_int
     lib.kangd3_new.restype = P
     lib.kangd3_free.argtypes = [P]
     lib.kangd3_error.restype = ctypes.c_char_p
@@ -173,10 +178,23 @@ def load_library(path=None):
     else:
         raise OSError(
             f"{lib_names[0]} not found; build it with cmake -S lib -B build-lib "
-            "-D CMAKE_CUDA_ARCHITECTURES=<arch> or set KANGD3_LIB.\n" + "\n".join(errors)
+            "-D CMAKE_CUDA_ARCHITECTURES=<arch> (or -DKANGD3_CUDA=OFF for CPU-only) or set KANGD3_LIB.\n"
+            + "\n".join(errors)
         )
     _lib = lib
     return lib
+
+
+def has_cuda(library=None):
+    """Return True if the loaded libkangd3 binary was compiled with CUDA support.
+
+    This checks compile-time backend support only, not whether a CUDA GPU is currently attached.
+    Older libkangd3 builds predating kangd3_has_cuda were CUDA-only and return True.
+    """
+    lib = load_library(library)
+    if not hasattr(lib, "kangd3_has_cuda"):
+        return True
+    return bool(lib.kangd3_has_cuda())
 
 
 def _parse_bool(val, name):
@@ -286,6 +304,9 @@ class D3:
             rcut3=rcut3,
         )
         self._lib = load_library(library)
+        self._has_cuda = bool(self._lib.kangd3_has_cuda()) if hasattr(self._lib, "kangd3_has_cuda") else True
+        if device == "gpu" and not self._has_cuda:
+            raise RuntimeError("GPU mode is not available in this CPU-only build; pass device='cpu' explicitly")
         if atm_on and not hasattr(self._lib, "kangd3_set_atm"):
             raise RuntimeError("loaded libkangd3 library is too old for atm=True")
         self._h = self._lib.kangd3_new()
@@ -516,6 +537,11 @@ class D3:
             out["energies"] = energies
         return out
 
+    @property
+    def has_cuda(self):
+        """True if this instance's libkangd3 binary was compiled with CUDA support."""
+        return self._has_cuda
+
     def compute_torch(
         self,
         numbers,
@@ -536,12 +562,15 @@ class D3:
         accumulate: if True, add (+=) into out_forces (requires out_forces).
         sync_check: synchronize and check GPU error flag even when energy=False (defaults to energy or atom_energies).
         """
-        import torch  # noqa: PLC0415  # ty: ignore[import-not-found]
-
-        if not hasattr(self._lib, "kangd3_compute_device"):
-            raise RuntimeError("loaded libkangd3 library is too old for compute_torch")
+        if not self._has_cuda:
+            raise RuntimeError("compute_torch requires GPU mode (not available in CPU-only build)")
         if self._init_kwargs["device"] != "gpu":
             raise RuntimeError("compute_torch requires device='gpu'")
+        if not hasattr(self._lib, "kangd3_compute_device"):
+            raise RuntimeError("loaded libkangd3 library is too old for compute_torch")
+
+        import torch  # noqa: PLC0415  # ty: ignore[import-not-found]
+
         if not isinstance(positions, torch.Tensor) or not positions.is_cuda:
             raise ValueError("positions must be a CUDA torch.Tensor")
         if positions.ndim != 2 or positions.shape[1] != 3:

@@ -34,3 +34,80 @@ jobs:
 
       - name: Type check (ty)
         run: uvx --with numpy --with setuptools --with wheel ty@1.5.0 check
+
+      - name: Syntax check (py_compile)
+        run: |
+          python3 -m py_compile setup.py python/kangd3/__init__.py python/tests/test_kangd3.py test/test_kokkos_lammps.py
+
+  cpu-build-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Create isolated virtualenv and build dependencies
+        shell: bash
+        run: |
+          python -m venv "$RUNNER_TEMP/kangd3-venv"
+          echo "$RUNNER_TEMP/kangd3-venv/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/kangd3-venv/bin/pip" install --upgrade pip "setuptools>=77" wheel "cmake>=3.18" "numpy>=1.20" "dftd3>=1.0"
+
+      - name: Standalone CMake CPU-only build check
+        shell: bash
+        run: |
+          "$RUNNER_TEMP/kangd3-venv/bin/cmake" -S lib -B "$RUNNER_TEMP/build-cpu" -DKANGD3_CUDA=OFF -DKANGD3_COPY_TO_PYTHON=OFF
+          "$RUNNER_TEMP/kangd3-venv/bin/cmake" --build "$RUNNER_TEMP/build-cpu" --parallel 4
+
+      - name: Strict validation rejects invalid KANGD3_CUDA and KANGD3_CPU_ONLY
+        shell: bash
+        run: |
+          set +e
+          out_cmake="$("$RUNNER_TEMP/kangd3-venv/bin/cmake" -S lib -B "$RUNNER_TEMP/build-bad" -DKANGD3_CUDA=AUTO -DKANGD3_COPY_TO_PYTHON=OFF 2>&1)"
+          rc_cmake=$?
+          out_pip="$(KANGD3_CPU_ONLY=invalid "$RUNNER_TEMP/kangd3-venv/bin/pip" install --no-build-isolation --no-cache-dir --no-deps . 2>&1)"
+          rc_pip=$?
+          set -e
+          if [ "$rc_cmake" -eq 0 ] || ! printf '%s' "$out_cmake" | grep -qF "KANGD3_CUDA must be strictly"; then
+            echo "ERROR: expected KANGD3_CUDA=AUTO rejection (rc=$rc_cmake)" >&2
+            printf '%s\n' "$out_cmake" >&2
+            exit 1
+          fi
+          if [ "$rc_pip" -eq 0 ] || ! printf '%s' "$out_pip" | grep -qF "Invalid KANGD3_CPU_ONLY"; then
+            echo "ERROR: expected KANGD3_CPU_ONLY=invalid rejection (rc=$rc_pip)" >&2
+            printf '%s\n' "$out_pip" >&2
+            exit 1
+          fi
+
+      - name: Build and install CPU-only wheel (opt-in)
+        shell: bash
+        run: |
+          KANGD3_CPU_ONLY=1 "$RUNNER_TEMP/kangd3-venv/bin/pip" install --no-build-isolation --no-cache-dir --no-deps .
+
+      - name: Verify installed wheel outside repo and run CPU test suite
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: |
+          LIB_PATH="$("$RUNNER_TEMP/kangd3-venv/bin/python" -c '
+          from pathlib import Path
+          import kangd3
+          p = Path(kangd3.__file__).resolve()
+          assert "site-packages" in str(p), f"expected site-packages import, got {p}"
+          assert kangd3.has_cuda() is False, f"expected has_cuda() is False, got {kangd3.has_cuda()}"
+          libs = sorted(p.parent.glob("libkangd3.*"))
+          assert libs, f"no shared lib next to {p}"
+          print(libs[0])
+          ')"
+          echo "Loaded installed wheel library: $LIB_PATH"
+          KANGD3_LIB="$LIB_PATH" KANGD3_REQUIRE_DFTD3=1 "$RUNNER_TEMP/kangd3-venv/bin/python" "$GITHUB_WORKSPACE/python/tests/test_kangd3.py" cpu

@@ -618,22 +618,41 @@ def main() -> None:
                     md.group(0) if md else "missing",
                 )
 
-        print("\n=== Invalid damping/functional fail-closed ===")
-        for label_bad, style_bad, expect_msg in (
-            ("zerom r2scan", "d3/kang zerom r2scan precision fp64", "functional r2scan unknown for zerom"),
-            ("bad_damp pbe", "d3/kang bad_damp pbe precision fp64", "unknown damping bad_damp"),
+        print("\n=== Invalid damping/functional & device cpu fail-closed ===")
+        for label_bad, style_bad, extra_args, astyle_bad, expect_msg in (
+            (
+                "zerom r2scan",
+                "d3/kang zerom r2scan precision fp64",
+                kk_sf,
+                "molecular",
+                "functional r2scan unknown for zerom",
+            ),
+            (
+                "bad_damp pbe",
+                "d3/kang bad_damp pbe precision fp64",
+                kk_sf,
+                "molecular",
+                "unknown damping bad_damp",
+            ),
+            (
+                "kk device cpu",
+                "d3/kang/kk bj pbe precision fp64 device cpu",
+                kk_pk,
+                "molecular/kk",
+                "device cpu is not supported",
+            ),
         ):
             d_bad = root / f"bad_{label_bad.replace(' ', '_')}"
             d_bad.mkdir()
             try:
                 run_lmp(
                     args.lmp_kk,
-                    kk_sf,
+                    extra_args,
                     standalone_script(
                         al_data,
                         DATA_ELEMS["al_alkane.data"],
                         style_bad,
-                        atom_style="molecular",
+                        atom_style=astyle_bad,
                     ),
                     d_bad,
                 )
@@ -643,6 +662,77 @@ def main() -> None:
                 rejected_lmp = expect_msg in str(ex)
                 detail_lmp = str(ex).splitlines()[-1][:120]
             check_true(f"rejects {label_bad}", rejected_lmp, detail_lmp)
+
+        print("\n=== d3/kang device cpu vs device gpu & re-issue reset ===")
+        prev_omp = os.environ.get("OMP_NUM_THREADS")
+        try:
+            for prec_d, tol_e, tol_f, tol_p, nthr in (
+                ("fp64", 1e-11, 1e-11, 1e-10, "4"),
+                ("fp32", 1e-5, 1e-5, 1e-5, "1"),
+            ):
+                os.environ["OMP_NUM_THREADS"] = nthr
+                d_dg = root / f"b_dev_gpu_{prec_d}"
+                d_dc = root / f"b_dev_cpu_{prec_d}"
+                d_dg.mkdir()
+                d_dc.mkdir()
+                log_dg = run_lmp(
+                    args.lmp_kk,
+                    [],
+                    standalone_script(
+                        al_data,
+                        DATA_ELEMS["al_alkane.data"],
+                        f"d3/kang bj pbe precision {prec_d} device gpu threads_per_atom 1 timing yes",
+                        atom_style="molecular",
+                    ),
+                    d_dg,
+                )
+                log_dc = run_lmp(
+                    args.lmp_kk,
+                    [],
+                    standalone_script(
+                        al_data,
+                        DATA_ELEMS["al_alkane.data"],
+                        f"d3/kang bj pbe precision {prec_d} device cpu threads_per_atom 1 timing yes",
+                        atom_style="molecular",
+                    ),
+                    d_dc,
+                )
+                compare_runs(
+                    f"device cpu (OMP={nthr}) vs gpu {prec_d}",
+                    log_dg,
+                    d_dg / "dump.dat",
+                    log_dc,
+                    d_dc / "dump.dat",
+                    tol_e,
+                    tol_f,
+                    tol_p,
+                )
+                check_true(f"device cpu {prec_d} logs device cpu", "pair d3/kang: device cpu" in log_dc, "missing log")
+                check_true(
+                    f"device cpu {prec_d} omits GPU memory log",
+                    "GPU memory in use" not in log_dc,
+                    "unexpected GPU memory line",
+                )
+            d_rst = root / "b_dev_reissue_reset"
+            d_rst.mkdir()
+            rst_script = (
+                f"units metal\natom_style molecular\nboundary p p p\nread_data {al_data}\n"
+                f"pair_style d3/kang bj pbe precision fp64 device cpu\n"
+                f"pair_coeff * * {DATA_ELEMS['al_alkane.data']}\nrun 0\n"
+                f"pair_style d3/kang bj pbe precision fp64\n"
+                f"pair_coeff * * {DATA_ELEMS['al_alkane.data']}\nrun 0\n"
+            )
+            log_rst = run_lmp(args.lmp_kk, [], rst_script, d_rst)
+            check_true(
+                "pair_style reissue resets device cpu -> gpu",
+                ("pair d3/kang: device cpu" in log_rst) and ("pair d3/kang: device gpu" in log_rst),
+                "missing device cpu/gpu transition log",
+            )
+        finally:
+            if prev_omp is None:
+                os.environ.pop("OMP_NUM_THREADS", None)
+            else:
+                os.environ["OMP_NUM_THREADS"] = prev_omp
 
         print("\n=== Non-periodic multi-run (run 2; run 2) ===")
         d_mr_ref = root / "b_cluster_multirun_ref"

@@ -20,14 +20,20 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE.parent.parent / "test"))
-from kangd3 import D3, KangD3Calculator, __version__     # noqa: E402
+from kangd3 import D3, KangD3Calculator, __version__, has_cuda, load_library     # noqa: E402
 from structures import struct_interface, struct_triclinic_small   # noqa: E402
 
 AU = 0.52917726
 HA = 27.21138505
 
 def reference(numbers, pos, cell, pbc, damping, rc, rcn):
-    from dftd3.interface import DispersionModel, RationalDampingParam, ZeroDampingParam
+    from dftd3.interface import (
+        DispersionModel,
+        ModifiedRationalDampingParam,
+        ModifiedZeroDampingParam,
+        RationalDampingParam,
+        ZeroDampingParam,
+    )
     cell = cell.copy()
     for d in range(3):
         if not pbc[d]:
@@ -36,6 +42,10 @@ def reference(numbers, pos, cell, pbc, damping, rc, rcn):
     m.set_realspace_cutoff(rc / AU, 0.0, rcn / AU)
     if damping == "bj":     # PBE parameters (as in src/d3_kang_funcpar.h)
         par = RationalDampingParam(s6=1.0, s8=0.7875, a1=0.4289, a2=4.4407, s9=0.0)
+    elif damping == "zerom":
+        par = ModifiedZeroDampingParam(method="pbe")
+    elif damping == "bjm":
+        par = ModifiedRationalDampingParam(method="pbe")
     else:
         par = ZeroDampingParam(s6=1.0, s8=0.722, rs6=1.217, rs8=1.0, alp=14.0, s9=0.0)
     r = m.get_dispersion(par, grad=True)
@@ -53,22 +63,26 @@ def run_suite(device="gpu"):
         ok &= good
         print(f"  {name:48s} {err:9.2e}  (tol {tol:.0e})  {'ok' if good else 'FAIL'}")
 
-    print(f"device: {device}")
+    print(f"device: {device} (has_cuda={has_cuda()})")
+    require_dftd3 = os.environ.get("KANGD3_REQUIRE_DFTD3") == "1"
     rc, rcn = 30.0, 15.0        # smaller than the defaults to keep the CPU check fast
     for name, (numbers, pos, cell, pbc) in [("triclinic_small", struct_triclinic_small()),
                                             ("interface_ppf", struct_interface(False))]:
-        for damping in ("bj", "original"):
+        for damping in ("bj", "original", "zerom", "bjm"):
             d3 = D3(damping, "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", device=device)
             r = d3.compute(numbers, pos, cell, pbc)
             try:
-                e, f, w = reference(numbers, pos, cell, pbc, "bj" if damping == "bj" else "zero", rc, rcn)
+                e, f, w = reference(numbers, pos, cell, pbc, "zero" if damping == "original" else damping, rc, rcn)
                 print(f"{name} {damping} vs simple-dftd3")
                 report("energy (relative)", abs(r["energy"] - e) / abs(e), 5e-6)
                 report("forces (max |dF| / max |F|)", np.abs(r["forces"] - f).max() / np.abs(f).max(), 5e-6)
                 vir = np.array([w[0, 0], w[1, 1], w[2, 2], w[0, 1], w[0, 2], w[1, 2]])
                 report("virial (max |dW| / max |W|)", np.abs(-r["virial"] - vir).max() / np.abs(vir).max(), 5e-6)
             except ImportError:
-                print("  simple-dftd3 not installed (pip install dftd3): reference check skipped")
+                if require_dftd3:
+                    report(f"{name} {damping} simple-dftd3 required", 1.0, 0.5)
+                else:
+                    print("  simple-dftd3 not installed (pip install dftd3): reference check skipped")
 
     # finite differences (fp64)
     numbers, pos, cell, pbc = struct_triclinic_small()
@@ -153,6 +167,7 @@ def run_suite(device="gpu"):
 
     bash_exe = shutil.which("bash")
     if bash_exe:
+        base_env = {k: v for k, v in os.environ.items() if k != "KANGD3_CPU_ONLY"}
         with tempfile.TemporaryDirectory() as td:
             lmp_dir = Path(td) / "lammps"
             (lmp_dir / "src").mkdir(parents=True)
@@ -161,17 +176,51 @@ def run_suite(device="gpu"):
             cm = lmp_dir / "cmake" / "CMakeLists.txt"
             orig_cm = 'file(GLOB ALL_SOURCES "${LAMMPS_SOURCE_DIR}/*.cu")\n'
             cm.write_text(orig_cm)
-            subprocess.run([bash_exe, str(HERE.parent.parent / "install.sh"), str(lmp_dir)], check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            subprocess.run([bash_exe, str(HERE.parent.parent / "install.sh"), str(lmp_dir)], env=base_env, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             report("install.sh detects /*.cu glob", 0.0 if cm.read_text() == orig_cm else 1.0, 0.5)
             proc_fmad = subprocess.run(
                 [bash_exe, str(HERE.parent.parent / "install.sh"), str(lmp_dir)],
-                env={**os.environ, "KANGD3_FMAD": "invalid"},
+                env={**base_env, "KANGD3_FMAD": "invalid"},
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
             )
             report(
                 "install.sh rejects invalid KANGD3_FMAD",
                 0.0 if (proc_fmad.returncode != 0 and b"KANGD3_FMAD" in proc_fmad.stdout) else 1.0,
+                0.5,
+            )
+            for bad_val in ("", "invalid"):
+                proc_bad_cpu = subprocess.run(
+                    [bash_exe, str(HERE.parent.parent / "install.sh"), str(lmp_dir)],
+                    env={**base_env, "KANGD3_CPU_ONLY": bad_val},
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                )
+                report(
+                    f"install.sh rejects KANGD3_CPU_ONLY={bad_val!r}",
+                    0.0 if (proc_bad_cpu.returncode != 0 and b"KANGD3_CPU_ONLY" in proc_bad_cpu.stdout) else 1.0,
+                    0.5,
+                )
+            lmp_glob_cpu = Path(td) / "lmp_glob_cpu"
+            (lmp_glob_cpu / "src").mkdir(parents=True)
+            (lmp_glob_cpu / "cmake").mkdir(parents=True)
+            (lmp_glob_cpu / "src" / "pair.h").write_text("// stub\n")
+            (lmp_glob_cpu / "cmake" / "CMakeLists.txt").write_text(orig_cm)
+            proc_glob_cpu = subprocess.run(
+                [bash_exe, str(HERE.parent.parent / "install.sh"), str(lmp_glob_cpu)],
+                env={**base_env, "KANGD3_CPU_ONLY": "1"},
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+            )
+            report(
+                "install.sh rejects CPU-only on /*.cu glob tree",
+                0.0
+                if (
+                    proc_glob_cpu.returncode != 0
+                    and b"*.cu glob" in proc_glob_cpu.stdout
+                    and not (lmp_glob_cpu / "src" / "pair_d3_kang.cpp").exists()
+                )
+                else 1.0,
                 0.5,
             )
             if sys.platform != "win32":
@@ -187,7 +236,7 @@ def run_suite(device="gpu"):
                 os.chmod(fake_mv, 0o755)
                 proc_mv = subprocess.run(
                     [bash_exe, str(HERE.parent.parent / "install.sh"), str(lmp_mv)],
-                    env={**os.environ, "KANGD3_FMAD": "false", "PATH": f"{stub_bin}{os.pathsep}{os.environ.get('PATH', '')}"},
+                    env={**base_env, "KANGD3_FMAD": "false", "PATH": f"{stub_bin}{os.pathsep}{base_env.get('PATH', '')}"},
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
                 )
@@ -225,6 +274,12 @@ def run_suite(device="gpu"):
             tol_sw = 1e-12 if prec == "fp64" else 1e-5
             report(f"CPU->GPU handle switch ({prec}): |dE|/|E|", abs(r_gpu["energy"] - r_cpu["energy"]) / abs(r_cpu["energy"]), tol_sw)
             report(f"CPU->GPU handle switch ({prec}): max |dF|", np.abs(r_gpu["forces"] - r_cpu["forces"]).max(), tol_sw)
+            rc_back = d_sw._lib.kangd3_set_options(d_sw._h, int(prec == "fp64"), 2, 0, 0.0, 0)
+            if rc_back != 0:
+                raise RuntimeError(d_sw._lib.kangd3_error(d_sw._h).decode())
+            r_cpu2 = d_sw.compute(numbers, pos, cell, pbc)
+            report(f"GPU->CPU handle switch ({prec}): |dE|/|E|", abs(r_cpu2["energy"] - r_cpu["energy"]) / abs(r_cpu["energy"]), 1e-12 if prec == "fp64" else 1e-5)
+            report(f"GPU->CPU handle switch ({prec}): max |dF|", np.abs(r_cpu2["forces"] - r_cpu["forces"]).max(), 1e-12 if prec == "fp64" else 1e-5)
         ref = D3("bj", "pbe", precision="fp64", kernel="thread").compute(numbers, pos, cell, pbc)
         print("gpu: interface_ppp (1,002 atoms), default cutoffs, against fp64 one thread per atom")
         for tpa in (2, 8, 32, 128, 256, 512):
@@ -338,6 +393,7 @@ def run_suite(device="gpu"):
 
     # M10/M11: install.sh ignores unrelated examples/*.cu globs and fails when cp fails
     if bash_exe:
+        base_env = {k: v for k, v in os.environ.items() if k != "KANGD3_CPU_ONLY"}
         with tempfile.TemporaryDirectory() as td:
             lmp_ex = Path(td) / "lmp_ex"
             (lmp_ex / "src").mkdir(parents=True)
@@ -345,16 +401,16 @@ def run_suite(device="gpu"):
             (lmp_ex / "src" / "pair.h").write_text("// stub\n")
             cm_ex = lmp_ex / "cmake" / "CMakeLists.txt"
             cm_ex.write_text('file(GLOB EX_SOURCES "examples/*.cu")\n')
-            subprocess.run([bash_exe, str(HERE.parent.parent / "install.sh"), str(lmp_ex)], check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            subprocess.run([bash_exe, str(HERE.parent.parent / "install.sh"), str(lmp_ex)], env=base_env, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             report("install.sh ignores examples/*.cu glob", 0.0 if "pair_d3_kang.cu" in cm_ex.read_text() else 1.0, 0.5)
             cm_gpu = lmp_ex / "cmake" / "CMakeLists.txt"
             cm_gpu.write_text('file(GLOB GPU_SRCS "${LAMMPS_SOURCE_DIR}/GPU/*.cu")\n')
-            subprocess.run([bash_exe, str(HERE.parent.parent / "install.sh"), str(lmp_ex)], check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            subprocess.run([bash_exe, str(HERE.parent.parent / "install.sh"), str(lmp_ex)], env=base_env, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             report("install.sh ignores GPU/*.cu subdir glob", 0.0 if "pair_d3_kang.cu" in cm_gpu.read_text() else 1.0, 0.5)
             if sys.platform != "win32" and os.geteuid() != 0:
                 (lmp_ex / "src" / "pair_d3_kang.cu").write_text("// stale\n")
                 os.chmod(lmp_ex / "src" / "pair_d3_kang.cu", 0o444)
-                rc_ro = subprocess.run([bash_exe, str(HERE.parent.parent / "install.sh"), str(lmp_ex)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT).returncode
+                rc_ro = subprocess.run([bash_exe, str(HERE.parent.parent / "install.sh"), str(lmp_ex)], env=base_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT).returncode
                 report("install.sh aborts when cp fails", 0.0 if rc_ro != 0 else 1.0, 0.5)
             # S5: install.sh copies Kokkos wrapper only when src/KOKKOS exists and refreshes on rerun
             lmp_nokk = Path(td) / "lmp_nokk"
@@ -362,15 +418,15 @@ def run_suite(device="gpu"):
             (lmp_nokk / "cmake").mkdir(parents=True)
             (lmp_nokk / "src" / "pair.h").write_text("// stub\n")
             (lmp_nokk / "cmake" / "CMakeLists.txt").write_text("# plain\n")
-            subprocess.run([bash_exe, str(HERE.parent.parent / "install.sh"), str(lmp_nokk)], check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            subprocess.run([bash_exe, str(HERE.parent.parent / "install.sh"), str(lmp_nokk)], env=base_env, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             report("install.sh skips KOKKOS dir when absent", 0.0 if not (lmp_nokk / "src" / "KOKKOS").exists() else 1.0, 0.5)
             lmp_kk = Path(td) / "lmp_kk"
             (lmp_kk / "src" / "KOKKOS").mkdir(parents=True)
             (lmp_kk / "cmake").mkdir(parents=True)
             (lmp_kk / "src" / "pair.h").write_text("// stub\n")
             (lmp_kk / "cmake" / "CMakeLists.txt").write_text("# KANG-D3 pair d3/kang\n--fmad=true;--expt-relaxed-constexpr\n")
-            out_kk1 = subprocess.run([bash_exe, str(HERE.parent.parent / "install.sh"), str(lmp_kk)], check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True).stdout
-            out_kk2 = subprocess.run([bash_exe, str(HERE.parent.parent / "install.sh"), str(lmp_kk)], check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True).stdout
+            out_kk1 = subprocess.run([bash_exe, str(HERE.parent.parent / "install.sh"), str(lmp_kk)], env=base_env, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True).stdout
+            out_kk2 = subprocess.run([bash_exe, str(HERE.parent.parent / "install.sh"), str(lmp_kk)], env=base_env, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True).stdout
             ok_kk1 = (
                 (lmp_kk / "src" / "KOKKOS" / "pair_d3_kang_kokkos.h").is_file()
                 and (lmp_kk / "src" / "KOKKOS" / "pair_d3_kang_kokkos.cpp").is_file()
@@ -383,6 +439,33 @@ def run_suite(device="gpu"):
             )
             report("install.sh copies KOKKOS files even with existing mark", 0.0 if ok_kk1 else 1.0, 0.5)
             report("install.sh reports unchanged KOKKOS files on rerun", 0.0 if ok_kk2 else 1.0, 0.5)
+            # CPU-only install.sh mode isolation, conflict rejection, and --uninstall
+            proc_sw_cpu = subprocess.run([bash_exe, str(HERE.parent.parent / "install.sh"), str(lmp_nokk)], env={**base_env, "KANGD3_CPU_ONLY": "1"}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            report("install.sh rejects GPU->CPU switch without uninstall", 0.0 if (proc_sw_cpu.returncode != 0 and b"already has GPU KANG-D3" in proc_sw_cpu.stdout and not (lmp_nokk / "src" / "pair_d3_kang.cpp").exists()) else 1.0, 0.5)
+            lmp_cpu_inst = Path(td) / "lmp_cpu_inst"
+            (lmp_cpu_inst / "src" / "KOKKOS").mkdir(parents=True)
+            (lmp_cpu_inst / "cmake").mkdir(parents=True)
+            (lmp_cpu_inst / "src" / "pair.h").write_text("// stub\n")
+            cm_cpu = lmp_cpu_inst / "cmake" / "CMakeLists.txt"
+            cm_cpu.write_text("# plain cpu\n")
+            subprocess.run([bash_exe, str(HERE.parent.parent / "install.sh"), str(lmp_cpu_inst)], env={**base_env, "KANGD3_CPU_ONLY": "1"}, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            cpp_txt = (lmp_cpu_inst / "src" / "pair_d3_kang.cpp").read_text() if (lmp_cpu_inst / "src" / "pair_d3_kang.cpp").is_file() else ""
+            cpu_inst_ok = (
+                "#define KANGD3_CPU_ONLY 1" in cpp_txt
+                and "# KANG-D3 pair d3/kang (CPU-only)" in cm_cpu.read_text()
+                and not (lmp_cpu_inst / "src" / "pair_d3_kang.cu").exists()
+                and not (lmp_cpu_inst / "src" / "KOKKOS" / "pair_d3_kang_kokkos.cpp").exists()
+            )
+            report("install.sh CPU-only generates .cpp and skips KOKKOS", 0.0 if cpu_inst_ok else 1.0, 0.5)
+            proc_sw_gpu = subprocess.run([bash_exe, str(HERE.parent.parent / "install.sh"), str(lmp_cpu_inst)], env=base_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            report("install.sh rejects CPU->GPU switch without uninstall", 0.0 if (proc_sw_gpu.returncode != 0 and b"already has CPU-only KANG-D3" in proc_sw_gpu.stdout and not (lmp_cpu_inst / "src" / "pair_d3_kang.cu").exists()) else 1.0, 0.5)
+            subprocess.run([bash_exe, str(HERE.parent.parent / "install.sh"), "--uninstall", str(lmp_cpu_inst)], env=base_env, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            uninst_ok = (
+                not (lmp_cpu_inst / "src" / "pair_d3_kang.cpp").exists()
+                and not (lmp_cpu_inst / "src" / "pair_d3_kang.h").exists()
+                and cm_cpu.read_text() == "# plain cpu\n"
+            )
+            report("install.sh --uninstall removes files and restores backup", 0.0 if uninst_ok else 1.0, 0.5)
 
     # P0 option parsing, version, and C API rcut3 sentinel checks
     report("package version is 0.2.0", 0.0 if __version__ == "0.2.0" else 1.0, 0.5)
@@ -881,6 +964,44 @@ def run_suite(device="gpu"):
                 None, None, None, 6, 1, 0, None,
             )
             report("C API device rejects overlapping force strides", 0.0 if rc_ov != 0 else 1.0, 0.5)
+
+    # CPU-only fail-closed contract checks (zero GPU->CPU fallback)
+    if not has_cuda():
+        print("CPU-only build fail-closed checks")
+        for lbl_fc, fn_fc in [
+            ("default D3() fails on CPU-only build", lambda: D3()),
+            ("D3(device='gpu') fails on CPU-only build", lambda: D3(device="gpu")),
+            ("compute_torch fails before import torch", lambda: D3(device="cpu").compute_torch([], np.zeros((0, 3)))),
+        ]:
+            try:
+                fn_fc()
+                fc_ok = False
+            except RuntimeError as ex:
+                fc_ok = ("CPU-only build" in str(ex)) or ("requires GPU mode" in str(ex))
+            report(lbl_fc, 0.0 if fc_ok else 1.0, 0.5)
+        lib_fc = load_library()
+        h_fc = lib_fc.kangd3_new()
+        try:
+            assert lib_fc.kangd3_set_method(h_fc, b"bj", b"pbe") == 0
+            z_fc = np.array([6], dtype=np.int32)
+            assert lib_fc.kangd3_set_elements(h_fc, 1, z_fc) == 0
+            rc_opt = lib_fc.kangd3_set_options(h_fc, 1, 2, 0, 0.0, 1)
+            msg_opt = lib_fc.kangd3_error(h_fc).decode()
+            report("C API set_options(use_gpu=1) fails on CPU-only", 0.0 if (rc_opt == -1 and "CPU-only build" in msg_opt) else 1.0, 0.5)
+            lat_fc = np.eye(3, dtype=np.float64) * 20.0
+            orig_fc = np.zeros(3, dtype=np.float64)
+            pbc_fc = np.array([1, 1, 1], dtype=np.int32)
+            rc_fresh0 = lib_fc.kangd3_compute(h_fc, 0, np.zeros(3, dtype=np.float64), np.zeros(1, dtype=np.int32), lat_fc, orig_fc, pbc_fc, None, None, None, None)
+            msg_f0 = lib_fc.kangd3_error(h_fc).decode()
+            report("C API fresh handle compute(n=0) fails", 0.0 if (rc_fresh0 == -1 and "CPU-only build" in msg_f0) else 1.0, 0.5)
+            rc_fresh1 = lib_fc.kangd3_compute(h_fc, 1, np.zeros(3, dtype=np.float64), np.zeros(1, dtype=np.int32), lat_fc, orig_fc, pbc_fc, None, None, None, None)
+            msg_f1 = lib_fc.kangd3_error(h_fc).decode()
+            report("C API fresh handle compute(n=1) fails", 0.0 if (rc_fresh1 == -1 and "CPU-only build" in msg_f1) else 1.0, 0.5)
+            rc_dev = lib_fc.kangd3_compute_device(h_fc, 0, None, 3, 1, None, lat_fc, orig_fc, pbc_fc, None, None, 3, 1, None, None, None, 6, 1, 0, None)
+            msg_dv = lib_fc.kangd3_error(h_fc).decode()
+            report("C API compute_device fails on CPU-only", 0.0 if (rc_dev == -1 and "CPU-only build" in msg_dv) else 1.0, 0.5)
+        finally:
+            lib_fc.kangd3_free(h_fc)
 
     # ASE KangD3Calculator check (when ASE is installed)
     if KangD3Calculator is not None:

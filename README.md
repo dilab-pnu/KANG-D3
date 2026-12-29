@@ -49,8 +49,8 @@ Supported features:
 
 ## Requirements
 
-- Linux (or Windows via WSL2), NVIDIA GPU with compute capability `>= 7.0` (tested on RTX A6000 `86`, RTX 4090 `89`, RTX PRO 6000 Blackwell `120`)
-- CUDA Toolkit (`nvcc` `11.8+`, tested on `12.8` / `13.0`), GCC `>= 9` (tested: `12.1.1`), CMake `>= 3.18`
+- Linux (or Windows via WSL2; CPU-only opt-in builds tested on Linux and macOS), NVIDIA GPU with compute capability `>= 7.0` (tested on RTX A6000 `86`, RTX 4090 `89`, RTX PRO 6000 Blackwell `120`)
+- CUDA Toolkit (`nvcc` `11.8+`, tested on `12.8` / `13.0`) for default GPU builds, GCC `>= 9` (tested: `12.1.1`) or Apple Clang (macOS CPU-only), CMake `>= 3.18`
 - Python `>= 3.9` and `numpy >= 1.20` (`ase >= 3.22` optional; `torch >= 2.0` optional for `D3.compute_torch`); LAMMPS CMake build (`stable 30 Sep 2026` tested, `units metal`, optional `KOKKOS` package for `pair_style d3/kang/kk`)
 
 ## Installation
@@ -72,6 +72,16 @@ pip install .              # add ".[ase]" for ASE support
 # Login node without GPU:  CUDAARCHS=89 pip install --no-build-isolation ".[ase]"
 ```
 
+**CPU-only build (explicit opt-in, no CUDA→CPU auto-fallback)**:
+Default builds and runtime calls always target CUDA GPUs and fail closed if `nvcc`/GPU is missing. To build without CUDA (e.g. laptops or CPU-only nodes), opt in explicitly at both build time and runtime (pass `--no-cache-dir` when switching between CUDA and CPU-only wheels, since both share the `py3-none-<plat>` wheel tag):
+
+```bash
+KANGD3_CPU_ONLY=1 pip install --no-build-isolation --no-cache-dir .
+# Check backend compiled into the library: python -c "import kangd3; print(kangd3.has_cuda())"  # False
+# Use explicit device="cpu":
+python -c "from kangd3 import D3; d3 = D3('bj', 'pbe', device='cpu')"
+```
+
 ### LAMMPS (`pair_style d3/kang`)
 
 ```bash
@@ -89,13 +99,15 @@ cmake --build build -j 8
 ./build/lmp -h | grep d3/kang
 ```
 
-Re-running `bash KANG-D3/install.sh /path/to/lammps` updates only changed files and copies `src/KOKKOS/pair_d3_kang_kokkos.{h,cpp}` automatically when `lammps/src/KOKKOS/` exists (non-Kokkos builds remain unchanged). Pass `KANGD3_FMAD=false` to disable `--fmad=true` on `pair_d3_kang.cu`. To pair `d3/kang` or `d3/kang/kk` with an MLIP (MACE, `Symmetrix-XL`, Kokkos ML-IAP, SevenNet), patch the LAMMPS tree before your MLIP build with `-D CMAKE_CXX_STANDARD=17` (or `20`) and combine via `pair_style hybrid/overlay` (see [examples/in.mlip_plus_d3.lmp](examples/in.mlip_plus_d3.lmp)).
+Re-running `bash KANG-D3/install.sh /path/to/lammps` updates only changed files and copies `src/KOKKOS/pair_d3_kang_kokkos.{h,cpp}` automatically when `lammps/src/KOKKOS/` exists (non-Kokkos builds remain unchanged). Pass `KANGD3_FMAD=false` to disable `--fmad=true` on `pair_d3_kang.cu` (maps to `-ffp-contract=off` in CPU-only builds). For an explicit CPU-only LAMMPS build without CUDA, run `KANGD3_CPU_ONLY=1 bash KANG-D3/install.sh lammps` (requires C++17, does not copy `KOKKOS/*`, rejects SevenNet/`*.cu` glob trees) and pass `device cpu` in `pair_style d3/kang ... device cpu` (default remains `device gpu` and fails closed on CPU-only builds). To switch between GPU and CPU-only installs, run `bash KANG-D3/install.sh --uninstall lammps` first. To pair `d3/kang` or `d3/kang/kk` with an MLIP (MACE, `Symmetrix-XL`, Kokkos ML-IAP, SevenNet), patch the LAMMPS tree before your MLIP build with `-D CMAKE_CXX_STANDARD=17` (or `20`) and combine via `pair_style hybrid/overlay` (see [examples/in.mlip_plus_d3.lmp](examples/in.mlip_plus_d3.lmp)).
 
 ### Standalone C library (`libkangd3.so`)
 
 ```bash
 cmake -S lib -B build-lib -D CMAKE_CUDA_ARCHITECTURES=89
 cmake --build build-lib -j          # copies libkangd3.so into python/kangd3/
+# CPU-only opt-in (no CUDA required):
+# cmake -S lib -B build-lib-cpu -D KANGD3_CUDA=OFF && cmake --build build-lib-cpu -j
 export PYTHONPATH=$PWD/python
 ```
 
@@ -141,7 +153,8 @@ pair_coeff * * d3/kang/kk Al C H
 | `cutoff` | dispersion cutoff, Å | 50.2 (VASP `VDW_RADIUS`) |
 | `cn_cutoff` | coordination-number cutoff, Å | 20.0 (VASP `VDW_CNRADIUS`) |
 | `precision` | `fp32` (mixed: cell-relative `fp32` pair math with `fp64` $C_6$ weights and `fp64` reductions) or `fp64` | `fp32` (`mixed`) |
-| `timing` | `yes` prints a per-stage GPU timing summary at the end | `no` |
+| `device` | `gpu` or `cpu` (OpenMP host execution; required on CPU-only builds, rejected on `d3/kang/kk`) | `gpu` |
+| `timing` | `yes` prints a per-stage timing summary at the end | `no` |
 
 ### Python, ASE, and C
 

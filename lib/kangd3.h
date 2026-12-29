@@ -23,6 +23,7 @@ extern "C" {
 
 typedef struct kangd3_calc kangd3_calc;
 
+KANGD3_API int kangd3_has_cuda(void);
 KANGD3_API kangd3_calc *kangd3_new(void);
 KANGD3_API void kangd3_free(kangd3_calc *c);
 KANGD3_API const char *kangd3_error(const kangd3_calc *c);
