@@ -24,3 +24,43 @@ test = ["dftd3>=1.0"]
 [project.urls]
 Homepage = "https://github.com/dilab-pnu/KANG-D3"
 Repository = "https://github.com/dilab-pnu/KANG-D3"
+
+[tool.ruff]
+target-version = "py39"
+line-length = 120
+extend-exclude = [
+  "*.md",
+  "contrib/**",
+  "tools/**",
+  "python/tests/**",
+  "test/run_tests.py",
+  "test/structures.py",
+  "test/test_atm.py",
+  "test/test_atm_gpu.py",
+  "test/test_atm_lammps.py",
+  "test/test_gpu_damping.py",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "I", "UP"]
+ignore = ["E501", "B905"]
+
+[tool.ty.src]
+exclude = [
+  "contrib/**",
+  "tools/**",
+  "python/tests/**",
+  "test/run_tests.py",
+  "test/structures.py",
+  "test/test_atm.py",
+  "test/test_atm_gpu.py",
+  "test/test_atm_lammps.py",
+  "test/test_gpu_damping.py",
+]
+
+[tool.ty.environment]
+extra-paths = ["python"]
+
+[tool.ty.rules]
+# Optional extras (torch, ase) may be present locally and absent in CPU-only CI.
+unused-ignore-comment = "ignore"

@@ -1,0 +1,36 @@
+name: Python Quality (Ruff & ty)
+
+on:
+  push:
+    branches: [main, develop, "feat/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static-quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Ruff lint
+        run: uvx ruff@0.17.8 check .
+
+      - name: Ruff format check
+        run: uvx ruff@0.17.8 format --check .
+
+      - name: Type check (ty)
+        run: uvx --with numpy --with setuptools --with wheel ty@1.5.0 check

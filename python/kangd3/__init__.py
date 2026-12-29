@@ -16,6 +16,7 @@ system library path. Build it with:  cmake -S lib -B build-lib -D CMAKE_CUDA_ARC
 
 GNU General Public License version 2. Author: Huiyeol Lee, polar2251@pusan.ac.kr
 """
+
 import ctypes
 import os
 import sys
@@ -61,26 +62,47 @@ def _configure_lib(lib):
         lib.kangd3_set_atm.argtypes = [P, ctypes.c_int, ctypes.c_double]
         lib.kangd3_set_atm.restype = ctypes.c_int
     lib.kangd3_set_elements.argtypes = [P, ctypes.c_int, ip]
-    lib.kangd3_compute.argtypes = [P, ctypes.c_int, dp, ip, dp, dp, ip,
-                                   ctypes.POINTER(ctypes.c_double), _OptDP, _OptDP, _OptDP]
+    lib.kangd3_compute.argtypes = [
+        P,
+        ctypes.c_int,
+        dp,
+        ip,
+        dp,
+        dp,
+        ip,
+        ctypes.POINTER(ctypes.c_double),
+        _OptDP,
+        _OptDP,
+        _OptDP,
+    ]
     if hasattr(lib, "kangd3_compute_device"):
         lib.kangd3_compute_device.argtypes = [
-            P, ctypes.c_int,
-            P, ctypes.c_int, ctypes.c_int,
             P,
-            dp, dp, ip,
+            ctypes.c_int,
             P,
-            P, ctypes.c_int, ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            P,
+            dp,
+            dp,
+            ip,
             P,
             P,
-            P, ctypes.c_int, ctypes.c_int,
-            ctypes.c_int, P,
+            ctypes.c_int,
+            ctypes.c_int,
+            P,
+            P,
+            P,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            P,
         ]
         lib.kangd3_compute_device.restype = ctypes.c_int
     lib.kangd3_threads_per_atom.argtypes = [P]
     if hasattr(lib, "kangd3_set_energy"):
         lib.kangd3_set_energy.argtypes = [P, ctypes.c_int]
-    if hasattr(lib, "kangd3_tuning"):          # older libraries do not have it
+    if hasattr(lib, "kangd3_tuning"):  # older libraries do not have it
         lib.kangd3_tuning.argtypes = [P]
         lib.kangd3_tuning.restype = ctypes.c_int
     if hasattr(lib, "kangd3_cell_width"):
@@ -103,8 +125,15 @@ def _configure_lib(lib):
     if hasattr(lib, "kangd3_timing_atm"):
         lib.kangd3_timing_atm.argtypes = [P]
         lib.kangd3_timing_atm.restype = ctypes.c_double
-    for f in ("kangd3_set_method", "kangd3_set_cutoffs", "kangd3_set_options", "kangd3_set_tuning", "kangd3_set_timing",
-              "kangd3_set_elements", "kangd3_compute"):
+    for f in (
+        "kangd3_set_method",
+        "kangd3_set_cutoffs",
+        "kangd3_set_options",
+        "kangd3_set_tuning",
+        "kangd3_set_timing",
+        "kangd3_set_elements",
+        "kangd3_compute",
+    ):
         getattr(lib, f).restype = ctypes.c_int
     return lib
 
@@ -142,8 +171,10 @@ def load_library(path=None):
         except OSError as e:
             errors.append(f"{c}: {e}")
     else:
-        raise OSError(f"{lib_names[0]} not found; build it with cmake -S lib -B build-lib "
-                      "-D CMAKE_CUDA_ARCHITECTURES=<arch> or set KANGD3_LIB.\n" + "\n".join(errors))
+        raise OSError(
+            f"{lib_names[0]} not found; build it with cmake -S lib -B build-lib "
+            "-D CMAKE_CUDA_ARCHITECTURES=<arch> or set KANGD3_LIB.\n" + "\n".join(errors)
+        )
     _lib = lib
     return lib
 
@@ -191,9 +222,24 @@ class D3:
     atm: add the three-body (ATM) term, s9 = 1, with cutoff rcut3 (Angstrom, default min(21.1670904, cn_cutoff), i.e. 20.0 at default cn_cutoff, must not exceed cn_cutoff).
     """
 
-    def __init__(self, damping="bj", functional="pbe", cutoff=50.2, cn_cutoff=20.0, precision="fp32",
-                 kernel="auto", threads_per_atom=0, cell_width=0.0, device="gpu", timing=False, library=None,
-                 prune="auto", fast_math=True, atm=False, rcut3=None):
+    def __init__(
+        self,
+        damping="bj",
+        functional="pbe",
+        cutoff=50.2,
+        cn_cutoff=20.0,
+        precision="fp32",
+        kernel="auto",
+        threads_per_atom=0,
+        cell_width=0.0,
+        device="gpu",
+        timing=False,
+        library=None,
+        prune="auto",
+        fast_math=True,
+        atm=False,
+        rcut3=None,
+    ):
         if not isinstance(damping, str) or not isinstance(functional, str):
             raise ValueError("damping and functional must be strings")
         if precision not in ("fp32", "fp64"):
@@ -223,9 +269,21 @@ class D3:
             r3 = 0.0
         self._h = None
         self._init_kwargs = dict(
-            damping=damping, functional=functional, cutoff=cutoff, cn_cutoff=cn_cutoff, precision=precision,
-            kernel=kernel, threads_per_atom=tpa, cell_width=cell_width, device=device,
-            timing=timing_on, library=library, prune=prune, fast_math=fast_math_on, atm=atm_on, rcut3=rcut3,
+            damping=damping,
+            functional=functional,
+            cutoff=cutoff,
+            cn_cutoff=cn_cutoff,
+            precision=precision,
+            kernel=kernel,
+            threads_per_atom=tpa,
+            cell_width=cell_width,
+            device=device,
+            timing=timing_on,
+            library=library,
+            prune=prune,
+            fast_math=fast_math_on,
+            atm=atm_on,
+            rcut3=rcut3,
         )
         self._lib = load_library(library)
         if atm_on and not hasattr(self._lib, "kangd3_set_atm"):
@@ -235,8 +293,11 @@ class D3:
             raise MemoryError("kangd3_new failed")
         self._check(self._lib.kangd3_set_method(self._h, damping.lower().encode(), functional.lower().encode()))
         self._check(self._lib.kangd3_set_cutoffs(self._h, float(cutoff), float(cn_cutoff)))
-        self._check(self._lib.kangd3_set_options(self._h, int(precision == "fp64"), _KERNELS[kernel],
-                                                 tpa, float(cell_width), int(device == "gpu")))
+        self._check(
+            self._lib.kangd3_set_options(
+                self._h, int(precision == "fp64"), _KERNELS[kernel], tpa, float(cell_width), int(device == "gpu")
+            )
+        )
         self._check(self._lib.kangd3_set_tuning(self._h, prune_code, int(fast_math_on)))
         self._check(self._lib.kangd3_set_timing(self._h, int(timing_on)))
         if atm_on:
@@ -297,7 +358,10 @@ class D3:
             self._elements_locked = False
             self._torch_lut_cache.clear()
             self._torch_num_cache = None
-        return np.ascontiguousarray(self._lut[raw], dtype=np.int32)
+        lut = self._lut
+        if lut is None:
+            raise RuntimeError("element LUT not initialized")
+        return np.ascontiguousarray(lut[raw], dtype=np.int32)
 
     def set_elements(self, unique_numbers):
         """Pre-register allowed atomic numbers (1..94) to avoid first-call D2H in compute_torch."""
@@ -482,8 +546,21 @@ class D3:
         forces = np.zeros((n, 3))
         virial = np.zeros(6)
         energies = np.zeros(n) if atom_energies_on else None
-        self._check(self._lib.kangd3_compute(self._h, n, pos, types, np.ascontiguousarray(lat), np.ascontiguousarray(origin),
-                                             pbcv.astype(np.int32), ctypes.byref(e), forces, virial, energies))
+        self._check(
+            self._lib.kangd3_compute(
+                self._h,
+                n,
+                pos,
+                types,
+                np.ascontiguousarray(lat),
+                np.ascontiguousarray(origin),
+                pbcv.astype(np.int32),
+                ctypes.byref(e),
+                forces,
+                virial,
+                energies,
+            )
+        )
         out = {"energy": e.value, "forces": forces, "virial": virial}
         if pbcv.all():
             vol = abs(np.linalg.det(lat))
@@ -493,8 +570,18 @@ class D3:
             out["energies"] = energies
         return out
 
-    def compute_torch(self, numbers, positions, cell=None, pbc=False, atom_energies=False, energy=True,
-                      out_forces=None, accumulate=False, sync_check=None):
+    def compute_torch(
+        self,
+        numbers,
+        positions,
+        cell=None,
+        pbc=False,
+        atom_energies=False,
+        energy=True,
+        out_forces=None,
+        accumulate=False,
+        sync_check=None,
+    ):
         """Zero-copy PyTorch CUDA entry point (no host round-trip for GPU positions/forces).
 
         positions: CUDA torch.Tensor of shape (n, 3), dtype float32 or float64, requires_grad=False.
@@ -503,7 +590,7 @@ class D3:
         accumulate: if True, add (+=) into out_forces (requires out_forces).
         sync_check: synchronize and check GPU error flag even when energy=False (defaults to energy or atom_energies).
         """
-        import torch  # noqa: PLC0415
+        import torch  # noqa: PLC0415  # ty: ignore[import-not-found]
 
         if not hasattr(self._lib, "kangd3_compute_device"):
             raise RuntimeError("loaded libkangd3 library is too old for compute_torch")
@@ -574,8 +661,14 @@ class D3:
                 raise ValueError(f"atomic numbers must be integers, got dtype {numbers.dtype}")
             if numbers.stride(0) <= 0:
                 raise ValueError(f"numbers stride must be positive, got {int(numbers.stride(0))}")
-            num_key = (int(numbers.data_ptr()), int(numbers.stride(0)), numbers.dtype,
-                       int(getattr(numbers, "_version", -1)), n, dev_idx)
+            num_key = (
+                int(numbers.data_ptr()),
+                int(numbers.stride(0)),
+                numbers.dtype,
+                int(getattr(numbers, "_version", -1)),
+                n,
+                dev_idx,
+            )
             cached = self._torch_num_cache
             if cached is not None and cached[0]() is numbers and cached[1] == num_key:
                 types_gpu = cached[2]
@@ -586,7 +679,9 @@ class D3:
                         raise ValueError(f"atomic number outside 1..94 ({min(uniq)}..{max(uniq)})")
                     elems = tuple(int(z) for z in uniq)
                     if elems != self._elements:
-                        self._check(self._lib.kangd3_set_elements(self._h, len(elems), np.asarray(elems, dtype=np.int32)))
+                        self._check(
+                            self._lib.kangd3_set_elements(self._h, len(elems), np.asarray(elems, dtype=np.int32))
+                        )
                         self._elements = elems
                         self._type_of = {z: i for i, z in enumerate(elems)}
                         lut_np = np.full(95, -1, dtype=np.int32)
@@ -599,7 +694,9 @@ class D3:
                     lut_gpu = torch.as_tensor(self._lut, dtype=torch.int32, device=dev)
                     self._torch_lut_cache[dev_idx] = lut_gpu
                 valid = (numbers >= 1) & (numbers <= 94)
-                types_gpu = torch.where(valid, lut_gpu[numbers.clamp(0, 94).long()], torch.tensor(-1, dtype=torch.int32, device=dev)).contiguous()
+                types_gpu = torch.where(
+                    valid, lut_gpu[numbers.clamp(0, 94).long()], torch.tensor(-1, dtype=torch.int32, device=dev)
+                ).contiguous()
                 try:
                     self._torch_num_cache = (weakref.ref(numbers), num_key, types_gpu)
                 except TypeError:
@@ -619,7 +716,10 @@ class D3:
                 zmin, zmax = int(nums_cpu.min()), int(nums_cpu.max())
                 if zmin < 1 or zmax > 94:
                     raise ValueError(f"atomic number outside 1..94 ({zmin}..{zmax})")
-                types_np = np.ascontiguousarray(self._lut[nums_cpu], dtype=np.int32)
+                lut = self._lut
+                if lut is None:
+                    raise RuntimeError("element LUT not initialized")
+                types_np = np.ascontiguousarray(lut[nums_cpu], dtype=np.int32)
                 if (types_np < 0).any():
                     bad = int(nums_cpu[int(np.flatnonzero(types_np < 0)[0])])
                     raise RuntimeError(f"element Z={bad} is not registered via set_elements()")
@@ -652,20 +752,30 @@ class D3:
 
         with torch.cuda.device(dev):
             stream_ptr = ctypes.c_void_p(int(torch.cuda.current_stream(dev).cuda_stream))
-            self._check(self._lib.kangd3_compute_device(
-                self._h, n,
-                ctypes.c_void_p(int(positions.data_ptr())), p_s0, p_s1,
-                ctypes.c_void_p(int(types_gpu.data_ptr())),
-                np.ascontiguousarray(lat, dtype=np.float64),
-                np.ascontiguousarray(origin, dtype=np.float64),
-                pbcv.astype(np.int32),
-                ctypes.c_void_p(int(energy_t.data_ptr())),
-                ctypes.c_void_p(int(forces.data_ptr())), f_s0, f_s1,
-                ctypes.c_void_p(int(virial_t.data_ptr())),
-                ctypes.c_void_p(int(energies_t.data_ptr())) if energies_t is not None else None,
-                None, 6, 1,
-                flags, stream_ptr,
-            ))
+            self._check(
+                self._lib.kangd3_compute_device(
+                    self._h,
+                    n,
+                    ctypes.c_void_p(int(positions.data_ptr())),
+                    p_s0,
+                    p_s1,
+                    ctypes.c_void_p(int(types_gpu.data_ptr())),
+                    np.ascontiguousarray(lat, dtype=np.float64),
+                    np.ascontiguousarray(origin, dtype=np.float64),
+                    pbcv.astype(np.int32),
+                    ctypes.c_void_p(int(energy_t.data_ptr())),
+                    ctypes.c_void_p(int(forces.data_ptr())),
+                    f_s0,
+                    f_s1,
+                    ctypes.c_void_p(int(virial_t.data_ptr())),
+                    ctypes.c_void_p(int(energies_t.data_ptr())) if energies_t is not None else None,
+                    None,
+                    6,
+                    1,
+                    flags,
+                    stream_ptr,
+                )
+            )
 
         out = {"energy": energy_t, "forces": forces, "virial": virial_t}
         if pbcv.all():
@@ -726,29 +836,61 @@ class D3:
 
 
 try:
-    from ase.calculators.calculator import Calculator, all_changes
+    from ase.calculators.calculator import Calculator, all_changes  # ty: ignore[import-not-found]
 
     class KangD3Calculator(Calculator):
         """ASE calculator: energy, forces, stress (3D periodic), per-atom energies."""
 
         implemented_properties = ["energy", "free_energy", "forces", "stress", "energies"]
 
-        def __init__(self, damping="bj", functional="pbe", cutoff=50.2, cn_cutoff=20.0, precision="fp32",
-                     kernel="auto", threads_per_atom=0, device="gpu", atm=False, rcut3=None,
-                     cell_width=0.0, prune="auto", fast_math=True, timing=False, library=None, **kwargs):
+        def __init__(
+            self,
+            damping="bj",
+            functional="pbe",
+            cutoff=50.2,
+            cn_cutoff=20.0,
+            precision="fp32",
+            kernel="auto",
+            threads_per_atom=0,
+            device="gpu",
+            atm=False,
+            rcut3=None,
+            cell_width=0.0,
+            prune="auto",
+            fast_math=True,
+            timing=False,
+            library=None,
+            **kwargs,
+        ):
             super().__init__(**kwargs)
-            self.d3 = D3(damping, functional, cutoff, cn_cutoff, precision, kernel, threads_per_atom,
-                         cell_width=cell_width, device=device, timing=timing, library=library,
-                         prune=prune, fast_math=fast_math, atm=atm, rcut3=rcut3)
+            self.d3 = D3(
+                damping,
+                functional,
+                cutoff,
+                cn_cutoff,
+                precision,
+                kernel,
+                threads_per_atom,
+                cell_width=cell_width,
+                device=device,
+                timing=timing,
+                library=library,
+                prune=prune,
+                fast_math=fast_math,
+                atm=atm,
+                rcut3=rcut3,
+            )
 
         def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
             super().calculate(atoms, properties, system_changes)
             a = self.atoms
+            if a is None:
+                raise RuntimeError("ASE atoms not attached")
             r = self.d3.compute(a.numbers, a.positions, a.cell.array, a.pbc, atom_energies=True)
             self.results["energy"] = self.results["free_energy"] = r["energy"]
             self.results["forces"] = r["forces"]
             self.results["energies"] = r["energies"]
             if "stress" in r:
                 self.results["stress"] = r["stress"]
-except ImportError:          # ASE not installed: D3 still works
+except ImportError:  # ASE not installed: D3 still works
     KangD3Calculator = None

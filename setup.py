@@ -33,16 +33,16 @@ def build_libkangd3(out_dir, build_temp, debug=False, parallel=None):
 
     cfg = "Debug" if debug else "Release"
     cmake_args = [
-        "-S", str(ROOT / "lib"),
-        "-B", str(build_temp),
+        "-S",
+        str(ROOT / "lib"),
+        "-B",
+        str(build_temp),
         f"-DCMAKE_BUILD_TYPE={cfg}",
         "-DKANGD3_COPY_TO_PYTHON=OFF",
     ]
 
     arch = (
-        os.environ.get("KANGD3_CUDA_ARCH")
-        or os.environ.get("CUDAARCHS")
-        or os.environ.get("CMAKE_CUDA_ARCHITECTURES")
+        os.environ.get("KANGD3_CUDA_ARCH") or os.environ.get("CUDAARCHS") or os.environ.get("CMAKE_CUDA_ARCHITECTURES")
     )
     if arch:
         arch_clean = ";".join(re.sub(r"^sm_?", "", a.strip()) for a in arch.split(";") if a.strip())
@@ -111,6 +111,7 @@ cmdclass = {
 }
 
 if _editable_wheel is not None:
+
     class CMakeEditableWheel(_editable_wheel):
         def run(self):
             if not self.dry_run:
@@ -125,6 +126,7 @@ if _editable_wheel is not None:
     cmdclass["editable_wheel"] = CMakeEditableWheel
 
 if _bdist_wheel is not None:
+
     class BdistWheel(_bdist_wheel):
         def get_tag(self):
             _, _, plat = super().get_tag()

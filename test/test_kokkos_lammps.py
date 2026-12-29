@@ -22,6 +22,7 @@ Usage:
     [SYMMETRIX_MODEL=/path/to/model.json JIT_ARGUMENTS="..."] \
     python3 test/test_kokkos_lammps.py
 """
+
 from __future__ import annotations
 
 import argparse
@@ -63,7 +64,9 @@ def run_lmp(exe: str, args: list[str], script: str, cwd: Path) -> str:
     env = dict(os.environ)
     env.setdefault("OMP_NUM_THREADS", "1")
     cmd = [str(exe), *args, "-in", str(in_path), "-log", str(log_path), "-screen", "none"]
-    proc = subprocess.run(cmd, check=False, cwd=str(cwd), env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    proc = subprocess.run(
+        cmd, check=False, cwd=str(cwd), env=env, capture_output=True, text=True, encoding="utf-8", errors="replace"
+    )
     log_text = log_path.read_text(encoding="utf-8", errors="ignore") if log_path.is_file() else ""
     if proc.returncode != 0:
         raise RuntimeError(
@@ -128,11 +131,26 @@ def make_triclinic_data(src_path: Path, dst_path: Path, xy: float = 1.25, xz: fl
 
 def make_nonperiodic_cluster_data(dst_path: Path) -> None:
     rng = np.random.default_rng(7)
-    base = np.array([
-        [0.0, 0.0, 0.0], [1.4, 0.0, 0.0], [0.7, 1.2, 0.2], [2.1, 1.1, -0.3],
-        [0.0, 2.4, 0.1], [1.5, 2.5, 0.4], [-1.1, 0.8, 0.5], [2.8, 0.2, 0.6],
-        [0.4, -1.2, 0.2], [1.9, -1.1, -0.2], [-0.8, 2.2, -0.6], [2.9, 2.1, 0.3],
-    ]) + rng.uniform(-0.08, 0.08, (12, 3)) + 50.0
+    base = (
+        np.array(
+            [
+                [0.0, 0.0, 0.0],
+                [1.4, 0.0, 0.0],
+                [0.7, 1.2, 0.2],
+                [2.1, 1.1, -0.3],
+                [0.0, 2.4, 0.1],
+                [1.5, 2.5, 0.4],
+                [-1.1, 0.8, 0.5],
+                [2.8, 0.2, 0.6],
+                [0.4, -1.2, 0.2],
+                [1.9, -1.1, -0.2],
+                [-0.8, 2.2, -0.6],
+                [2.9, 2.1, 0.3],
+            ]
+        )
+        + rng.uniform(-0.08, 0.08, (12, 3))
+        + 50.0
+    )
     types = [1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3]
     lines = [
         "cluster 12 atoms",
@@ -209,7 +227,9 @@ def hybrid_script(
     with_pea: bool = False,
     atom_style: str = "molecular",
 ) -> str:
-    sym_opts = f"symmetrix/mace/float32/kk no_domain_decomposition streamed_edges direct profile capacity {jit_args}".strip()
+    sym_opts = (
+        f"symmetrix/mace/float32/kk no_domain_decomposition streamed_edges direct profile capacity {jit_args}".strip()
+    )
     if kk_mode == "kk_zero_copy":
         pstyle = f"hybrid/overlay {sym_opts} d3/kang/kk bj pbe precision fp32 threads_per_atom 16 timing yes"
         fix_cmd = "fix 1 all nve"
@@ -316,8 +336,11 @@ def main() -> None:
             print("\n=== Non-Kokkos LMP_D3ONLY smoke ===")
             d_a64.mkdir()
             log_a64 = run_lmp(
-                args.lmp_d3only, [],
-                standalone_script(al_data, DATA_ELEMS["al_alkane.data"], "d3/kang bj pbe precision fp64", atom_style="molecular"),
+                args.lmp_d3only,
+                [],
+                standalone_script(
+                    al_data, DATA_ELEMS["al_alkane.data"], "d3/kang bj pbe precision fp64", atom_style="molecular"
+                ),
                 d_a64,
             )
             check_true("non-Kokkos d3only fp64 ran", 0 in parse_thermo(log_a64))
@@ -326,14 +349,54 @@ def main() -> None:
 
         print("\n=== Standalone Kokkos parity ===")
         cases = [
-            ("al_alkane_fp64", al_data, DATA_ELEMS["al_alkane.data"], "bj pbe precision fp64", "p p p", "", 1e-11, 1e-11, 1e-10),
-            ("al_alkane_fp32", al_data, DATA_ELEMS["al_alkane.data"], "bj pbe precision fp32", "p p p", "", 1e-5, 1e-6, 1e-5),
+            (
+                "al_alkane_fp64",
+                al_data,
+                DATA_ELEMS["al_alkane.data"],
+                "bj pbe precision fp64",
+                "p p p",
+                "",
+                1e-11,
+                1e-11,
+                1e-10,
+            ),
+            (
+                "al_alkane_fp32",
+                al_data,
+                DATA_ELEMS["al_alkane.data"],
+                "bj pbe precision fp32",
+                "p p p",
+                "",
+                1e-5,
+                1e-6,
+                1e-5,
+            ),
             ("hea_fp64", hea_data, DATA_ELEMS["hea.data"], "bj pbe precision fp64", "p p p", "", 1e-11, 1e-11, 1e-10),
-            ("triclinic_fp64", tri_data, DATA_ELEMS["al_alkane.data"], "bj pbe precision fp64", "p p p", "", 1e-11, 1e-11, 1e-10),
+            (
+                "triclinic_fp64",
+                tri_data,
+                DATA_ELEMS["al_alkane.data"],
+                "bj pbe precision fp64",
+                "p p p",
+                "",
+                1e-11,
+                1e-11,
+                1e-10,
+            ),
             ("cluster_fff_fp64", clus_data, "C H O", "bj pbe precision fp64", "f f f", "", 1e-11, 1e-11, 1e-10),
             ("cluster_mmm_fp64", clus_data, "C H O", "bj pbe precision fp64", "m m m", "", 1e-11, 1e-11, 1e-10),
             ("cluster_ppf_fp64", clus_data, "C H O", "bj pbe precision fp64", "p p f", "", 1e-11, 1e-11, 1e-10),
-            ("atm_fp64", al_data, DATA_ELEMS["al_alkane.data"], "bj pbe precision fp64", "p p p", " three_body yes", 1e-11, 1e-11, 1e-10),
+            (
+                "atm_fp64",
+                al_data,
+                DATA_ELEMS["al_alkane.data"],
+                "bj pbe precision fp64",
+                "p p p",
+                " three_body yes",
+                1e-11,
+                1e-11,
+                1e-10,
+            ),
         ]
         for name, dpath, elems, opts, bnd, extra, tol_e, tol_f, tol_p in cases:
             astyle = DATA_STYLE[dpath.name]
@@ -341,26 +404,81 @@ def main() -> None:
             d_kk = root / f"b_{name}_kk"
             d_ref.mkdir()
             d_kk.mkdir()
-            log_ref = run_lmp(args.lmp_kk, [], standalone_script(dpath, elems, f"d3/kang {opts}", bnd, extra, atom_style=astyle), d_ref)
-            log_kk = run_lmp(args.lmp_kk, kk_sf, standalone_script(dpath, elems, f"d3/kang {opts}", bnd, extra, timing=True, atom_style=astyle), d_kk)
-            compare_runs(f"{name} kk vs ref", log_ref, d_ref / "dump.dat", log_kk, d_kk / "dump.dat", tol_e, tol_f, tol_p)
+            log_ref = run_lmp(
+                args.lmp_kk,
+                [],
+                standalone_script(dpath, elems, f"d3/kang {opts}", bnd, extra, atom_style=astyle),
+                d_ref,
+            )
+            log_kk = run_lmp(
+                args.lmp_kk,
+                kk_sf,
+                standalone_script(dpath, elems, f"d3/kang {opts}", bnd, extra, timing=True, atom_style=astyle),
+                d_kk,
+            )
+            compare_runs(
+                f"{name} kk vs ref", log_ref, d_ref / "dump.dat", log_kk, d_kk / "dump.dat", tol_e, tol_f, tol_p
+            )
             m = TIMING_RE.search(log_kk)
             check_true(f"{name} kk prints upload timing", m is not None, m.group(0) if m else "missing")
             if m:
                 check(f"{name} kk upload == 0.0", float(m.group(1)), 0.0)
             if name == "al_alkane_fp64":
                 if args.lmp_d3only:
-                    compare_runs("d3only vs ref fp64", log_a64, d_a64 / "dump.dat", log_ref, d_ref / "dump.dat", 1e-12, 1e-12, 1e-11)
+                    compare_runs(
+                        "d3only vs ref fp64",
+                        log_a64,
+                        d_a64 / "dump.dat",
+                        log_ref,
+                        d_ref / "dump.dat",
+                        1e-12,
+                        1e-12,
+                        1e-11,
+                    )
                 d_kh = root / "b_al_kkhost"
                 d_kd = root / "b_al_kkdev"
                 d_kh.mkdir()
                 d_kd.mkdir()
-                log_kh = run_lmp(args.lmp_kk, kk_pk, standalone_script(dpath, elems, f"d3/kang/kk/host {opts}", bnd, extra, atom_style=f"{astyle}/kk"), d_kh)
-                compare_runs("al_alkane_fp64 kk/host vs ref", log_ref, d_ref / "dump.dat", log_kh, d_kh / "dump.dat", 1e-12, 1e-12, 1e-11)
-                log_kd = run_lmp(args.lmp_kk, kk_pk, standalone_script(dpath, elems, f"d3/kang/kk/device {opts}", bnd, extra, timing=True, atom_style=f"{astyle}/kk"), d_kd)
-                compare_runs("al_alkane_fp64 kk/device vs ref", log_ref, d_ref / "dump.dat", log_kd, d_kd / "dump.dat", 1e-11, 1e-11, 1e-10)
+                log_kh = run_lmp(
+                    args.lmp_kk,
+                    kk_pk,
+                    standalone_script(dpath, elems, f"d3/kang/kk/host {opts}", bnd, extra, atom_style=f"{astyle}/kk"),
+                    d_kh,
+                )
+                compare_runs(
+                    "al_alkane_fp64 kk/host vs ref",
+                    log_ref,
+                    d_ref / "dump.dat",
+                    log_kh,
+                    d_kh / "dump.dat",
+                    1e-12,
+                    1e-12,
+                    1e-11,
+                )
+                log_kd = run_lmp(
+                    args.lmp_kk,
+                    kk_pk,
+                    standalone_script(
+                        dpath, elems, f"d3/kang/kk/device {opts}", bnd, extra, timing=True, atom_style=f"{astyle}/kk"
+                    ),
+                    d_kd,
+                )
+                compare_runs(
+                    "al_alkane_fp64 kk/device vs ref",
+                    log_ref,
+                    d_ref / "dump.dat",
+                    log_kd,
+                    d_kd / "dump.dat",
+                    1e-11,
+                    1e-11,
+                    1e-10,
+                )
                 md = TIMING_RE.search(log_kd)
-                check_true("al_alkane_fp64 kk/device upload == 0.0", md is not None and float(md.group(1)) == 0.0, md.group(0) if md else "missing")
+                check_true(
+                    "al_alkane_fp64 kk/device upload == 0.0",
+                    md is not None and float(md.group(1)) == 0.0,
+                    md.group(0) if md else "missing",
+                )
 
         print("\n=== Non-periodic multi-run (run 2; run 2) ===")
         d_mr_ref = root / "b_cluster_multirun_ref"
@@ -382,7 +500,11 @@ def main() -> None:
         if 4 in tmr_ref and 4 in tmr:
             check("cluster f f f multi-run step-4 |dE|", float(abs(tmr_ref[4][1] - tmr[4][1])), 1e-11)
         mmr = TIMING_RE.search(log_mr)
-        check_true("cluster f f f multi-run kk upload == 0.0", mmr is not None and float(mmr.group(1)) == 0.0, mmr.group(0) if mmr else "missing")
+        check_true(
+            "cluster f f f multi-run kk upload == 0.0",
+            mmr is not None and float(mmr.group(1)) == 0.0,
+            mmr.group(0) if mmr else "missing",
+        )
 
         print("\n=== Device-path timing check (fixed tpa=64, run 50) ===")
         d_aud_k = root / "audit_kk"
@@ -390,19 +512,47 @@ def main() -> None:
         d_aud_k.mkdir()
         d_aud_h.mkdir()
         log_ak = run_lmp(
-            args.lmp_kk, kk_sf,
-            standalone_script(al_data, DATA_ELEMS["al_alkane.data"], "d3/kang bj pbe precision fp32", nsteps=50, with_ev_atom=False, timing=True, tpa=64, atom_style="molecular"),
+            args.lmp_kk,
+            kk_sf,
+            standalone_script(
+                al_data,
+                DATA_ELEMS["al_alkane.data"],
+                "d3/kang bj pbe precision fp32",
+                nsteps=50,
+                with_ev_atom=False,
+                timing=True,
+                tpa=64,
+                atom_style="molecular",
+            ),
             d_aud_k,
         )
         log_ah = run_lmp(
-            args.lmp_kk, kk_pk,
-            standalone_script(al_data, DATA_ELEMS["al_alkane.data"], "d3/kang/kk/host bj pbe precision fp32", nsteps=50, with_ev_atom=False, timing=True, tpa=64, atom_style="molecular/kk"),
+            args.lmp_kk,
+            kk_pk,
+            standalone_script(
+                al_data,
+                DATA_ELEMS["al_alkane.data"],
+                "d3/kang/kk/host bj pbe precision fp32",
+                nsteps=50,
+                with_ev_atom=False,
+                timing=True,
+                tpa=64,
+                atom_style="molecular/kk",
+            ),
             d_aud_h,
         )
         mk = TIMING_RE.search(log_ak)
         mh = TIMING_RE.search(log_ah)
-        check_true("audit d3/kang/kk upload == 0.0", mk is not None and float(mk.group(1)) == 0.0, mk.group(0) if mk else "missing")
-        check_true("audit d3/kang/kk/host upload > 0.0", mh is not None and float(mh.group(1)) > 0.0, mh.group(0) if mh else "missing")
+        check_true(
+            "audit d3/kang/kk upload == 0.0",
+            mk is not None and float(mk.group(1)) == 0.0,
+            mk.group(0) if mk else "missing",
+        )
+        check_true(
+            "audit d3/kang/kk/host upload > 0.0",
+            mh is not None and float(mh.group(1)) > 0.0,
+            mh.group(0) if mh else "missing",
+        )
 
         if bool(args.symmetrix_model) != bool(args.jit_arguments):
             ap.error("SYMMETRIX_MODEL and JIT_ARGUMENTS must both be set or both omitted")
@@ -414,12 +564,44 @@ def main() -> None:
             d_hh.mkdir()
             d_hk.mkdir()
             d_pea.mkdir()
-            log_hh = run_lmp(args.lmp_kk, kk_pk, hybrid_script(al_data, DATA_ELEMS["al_alkane.data"], args.symmetrix_model, args.jit_arguments, "host_d3", nsteps=50), d_hh)
-            log_hk = run_lmp(args.lmp_kk, kk_sf, hybrid_script(al_data, DATA_ELEMS["al_alkane.data"], args.symmetrix_model, args.jit_arguments, "kk_zero_copy", nsteps=50), d_hk)
+            log_hh = run_lmp(
+                args.lmp_kk,
+                kk_pk,
+                hybrid_script(
+                    al_data,
+                    DATA_ELEMS["al_alkane.data"],
+                    args.symmetrix_model,
+                    args.jit_arguments,
+                    "host_d3",
+                    nsteps=50,
+                ),
+                d_hh,
+            )
+            log_hk = run_lmp(
+                args.lmp_kk,
+                kk_sf,
+                hybrid_script(
+                    al_data,
+                    DATA_ELEMS["al_alkane.data"],
+                    args.symmetrix_model,
+                    args.jit_arguments,
+                    "kk_zero_copy",
+                    nsteps=50,
+                ),
+                d_hk,
+            )
             mhk = TIMING_RE.search(log_hk)
             mhh = TIMING_RE.search(log_hh)
-            check_true("hybrid d3/kang/kk upload == 0.0", mhk is not None and float(mhk.group(1)) == 0.0, mhk.group(0) if mhk else "missing")
-            check_true("hybrid host d3/kang upload > 0.0", mhh is not None and float(mhh.group(1)) > 0.0, mhh.group(0) if mhh else "missing")
+            check_true(
+                "hybrid d3/kang/kk upload == 0.0",
+                mhk is not None and float(mhk.group(1)) == 0.0,
+                mhk.group(0) if mhk else "missing",
+            )
+            check_true(
+                "hybrid host d3/kang upload > 0.0",
+                mhh is not None and float(mhh.group(1)) > 0.0,
+                mhh.group(0) if mhh else "missing",
+            )
             thh = parse_thermo(log_hh)
             thk = parse_thermo(log_hk)
             check("hybrid step-0 |dE|", float(abs(thh[0][1] - thk[0][1])), 1e-4)
@@ -431,7 +613,20 @@ def main() -> None:
             check("hybrid step-0 rel |dF|", float(np.abs(fhh[:, 1:4] - fhk[:, 1:4]).max()) / fs0, 1e-5)
             check("hybrid step-50 |dE|", float(abs(thh[50][1] - thk[50][1])), 1e-2)
             check("hybrid step-50 |dT|", float(abs(thh[50][0] - thk[50][0])), 0.5)
-            log_pea = run_lmp(args.lmp_kk, kk_sf, hybrid_script(al_data, DATA_ELEMS["al_alkane.data"], args.symmetrix_model, args.jit_arguments, "kk_zero_copy", nsteps=0, with_pea=True), d_pea)
+            log_pea = run_lmp(
+                args.lmp_kk,
+                kk_sf,
+                hybrid_script(
+                    al_data,
+                    DATA_ELEMS["al_alkane.data"],
+                    args.symmetrix_model,
+                    args.jit_arguments,
+                    "kk_zero_copy",
+                    nsteps=0,
+                    with_pea=True,
+                ),
+                d_pea,
+            )
             tpea = float(parse_thermo(log_pea)[0][1])
             _, arr_pea = parse_dump(d_pea / "dump.dat")[0]
             check("hybrid kk pe/atom sum vs PotEng", float(abs(float(arr_pea[:, 4].sum()) - tpea)), 1e-3)
