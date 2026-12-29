@@ -407,11 +407,25 @@ def run_suite(device="gpu"):
             cm_gpu.write_text('file(GLOB GPU_SRCS "${LAMMPS_SOURCE_DIR}/GPU/*.cu")\n')
             subprocess.run([bash_exe, str(HERE.parent.parent / "install.sh"), str(lmp_ex)], env=base_env, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             report("install.sh ignores GPU/*.cu subdir glob", 0.0 if "pair_d3_kang.cu" in cm_gpu.read_text() else 1.0, 0.5)
-            if sys.platform != "win32" and os.geteuid() != 0:
+            if sys.platform != "win32":
                 (lmp_ex / "src" / "pair_d3_kang.cu").write_text("// stale\n")
-                os.chmod(lmp_ex / "src" / "pair_d3_kang.cu", 0o444)
-                rc_ro = subprocess.run([bash_exe, str(HERE.parent.parent / "install.sh"), str(lmp_ex)], env=base_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT).returncode
-                report("install.sh aborts when cp fails", 0.0 if rc_ro != 0 else 1.0, 0.5)
+                stub_cp_bin = Path(td) / "stub_cp_bin"
+                stub_cp_bin.mkdir(parents=True, exist_ok=True)
+                fake_cp = stub_cp_bin / "cp"
+                fake_cp.write_text('#!/bin/sh\necho "stub cp failed" >&2\nexit 1\n')
+                os.chmod(fake_cp, 0o755)
+                proc_ro = subprocess.run(
+                    [bash_exe, str(HERE.parent.parent / "install.sh"), str(lmp_ex)],
+                    env={**base_env, "PATH": f"{stub_cp_bin}{os.pathsep}{base_env.get('PATH', '')}"},
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                )
+                cp_fail_ok = (
+                    proc_ro.returncode != 0
+                    and b"stub cp failed" in proc_ro.stdout
+                    and (lmp_ex / "src" / "pair_d3_kang.cu").read_text() == "// stale\n"
+                )
+                report("install.sh aborts when cp fails", 0.0 if cp_fail_ok else 1.0, 0.5)
             # S5: install.sh copies Kokkos wrapper only when src/KOKKOS exists and refreshes on rerun
             lmp_nokk = Path(td) / "lmp_nokk"
             (lmp_nokk / "src").mkdir(parents=True)
