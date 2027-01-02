@@ -56,7 +56,7 @@ def reference(numbers, pos, cell, periodic, damping):
     return res['energy'], -res['gradient'], res['virial']
 
 
-def ours(name, numbers, pos, cell, periodic, damping, prec, cell_width, exe=None, noev=False, atm_rthr3=None):
+def run_kangd3_cpu(name, numbers, pos, cell, periodic, damping, prec, cell_width, exe=None, noev=False, atm_rthr3=None):
     env = dict(os.environ)
     if noev:
         env['KANGD3_TEST_NOEV'] = '1'
@@ -110,7 +110,7 @@ def main():
             for prec in ('fp64', 'fp32'):
                 for cw in widths:
                     for consts, exe in (('codata', EXE_CODATA), ('prod', EXE)):
-                        e, f, w, info = ours(name, numbers, pos, cell, periodic, damping, prec, cw, exe)
+                        e, f, w, info = run_kangd3_cpu(name, numbers, pos, cell, periodic, damping, prec, cw, exe)
                         err = [abs(e - e_ref) / abs(e_ref), np.abs(f - f_ref).max() / np.abs(f_ref).max(),
                                np.abs(w - w_ref).max() / np.abs(w_ref).max()]
                         key = (prec, consts)
@@ -118,11 +118,11 @@ def main():
                         print(f'{name:16s} {damping:5s} {prec:5s} {cw:6.0f} {consts:>7s} {e_ref:14.8f} {err[0]:9.1e} {err[1]:9.1e} {err[2]:9.1e}')
     # Replication check: a 2x2x1 supercell must give 4x the energy and virial and the same forces.
     numbers, pos, cell, periodic = struct_interface(True)
-    e1, f1, w1, _ = ours('rep1', numbers, pos, cell, periodic, 'bj', 'fp64', 20.0)
+    e1, f1, w1, _ = run_kangd3_cpu('rep1', numbers, pos, cell, periodic, 'bj', 'fp64', 20.0)
     shifts = [i * cell[0] + j * cell[1] for i in range(2) for j in range(2)]
     pos4 = np.concatenate([pos + sh for sh in shifts])
     cell4 = cell * np.array([[2], [2], [1]])
-    e4, f4, w4, info4 = ours('rep4', np.tile(numbers, 4), pos4, cell4, periodic, 'bj', 'fp64', 20.0)
+    e4, f4, w4, info4 = run_kangd3_cpu('rep4', np.tile(numbers, 4), pos4, cell4, periodic, 'bj', 'fp64', 20.0)
     rep_err = [abs(e4 - 4 * e1) / abs(4 * e1), np.abs(f4 - np.tile(f1, (4, 1))).max() / np.abs(f1).max(),
                np.abs(w4 - 4 * w1).max() / np.abs(4 * w1).max()]
     ok_rep = bool(np.isfinite(rep_err).all() and max(rep_err) < 1e-10)
@@ -131,7 +131,7 @@ def main():
 
     # Forces-only check (energy = False): no energy/virial buffer (nullptr); forces must be identical.
     try:
-        _, f_noev, _, _ = ours('noev', numbers, pos, cell, periodic, 'bj', 'fp64', 20.0, noev=True)
+        _, f_noev, _, _ = run_kangd3_cpu('noev', numbers, pos, cell, periodic, 'bj', 'fp64', 20.0, noev=True)
         noev_err = np.abs(f_noev - f1).max() / np.abs(f1).max()
     except subprocess.CalledProcessError as ex:
         noev_err = float('inf')
@@ -167,7 +167,7 @@ def main():
     ok_subnormal = True
     for s_name, s_atm in (('fcc_al_subnormal_2b', None), ('fcc_al_subnormal_atm', CNTHR)):
         try:
-            e_al, f_al, w_al, _ = ours(s_name, al_nums, al_pos, al_cell, (1, 1, 1), 'bj', 'fp32', 20.0, atm_rthr3=s_atm)
+            e_al, f_al, w_al, _ = run_kangd3_cpu(s_name, al_nums, al_pos, al_cell, (1, 1, 1), 'bj', 'fp32', 20.0, atm_rthr3=s_atm)
             if not (np.isfinite(e_al) and np.isfinite(f_al).all() and np.isfinite(w_al).all()):
                 ok_subnormal = False
                 print(f'{s_name}: non-finite output')

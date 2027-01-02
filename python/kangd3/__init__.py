@@ -232,7 +232,8 @@ class D3:
 
     damping: "bj", "original" (zero damping), "bjm" or "zerom" (modified damping, D3M); functional: e.g. "pbe";
     cutoff, cn_cutoff: Angstrom (defaults 50.2 and 20.0 as in VASP);
-    precision: "fp32" or "fp64"; kernel: "auto", "block" or "thread";
+    precision: "fp32" (mixed: cell-relative fp32 pair math with fp64 C6 weights and reductions) or "fp64";
+    kernel: "auto", "block" or "thread";
     threads_per_atom: 0 (from kernel) or 1, 2, ..., 512; device: "gpu" or "cpu" (same code on
     the host, slow, for checks); timing: accumulate per-stage times (see .timing());
     prune: skip neighbor cells out of range of each atom ("auto" by default: on unless autotuned off);
