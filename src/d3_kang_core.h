@@ -24,6 +24,7 @@
 #define KANGD3_CORE_H
 
 #include <algorithm>
+#include <cfloat>
 #include <climits>
 #include <cmath>
 #include <limits>
@@ -50,6 +51,19 @@ constexpr double AU_TO_ANG = 0.52917726;     // same constants as dftd3 / SevenN
 constexpr double AU_TO_EV = 27.21138505;
 constexpr double K1 = 16.0;                  // CN counting function steepness
 constexpr double K3 = -4.0;                  // C6 interpolation weight exponent
+
+KANGD3_FN float min_normal(float) { return FLT_MIN; }
+KANGD3_FN double min_normal(double) { return DBL_MIN; }
+
+/* Flush subnormal outputs to zero before storing to working-precision buffers.
+   Preserves NaN and +-Inf (comparisons with NaN are false). Avoids ~100-cycle
+   x86 subnormal FP microcode assists without mutating global MXCSR/FTZ state. */
+template <typename R>
+KANGD3_FN R flush_subnormal(double x) {
+    const R r = static_cast<R>(x);
+    const R mn = min_normal(R{});
+    return (r > -mn && r < mn) ? static_cast<R>(0) : r;
+}
 
 /* DAMP_ZEROM is a damping type of its own. DAMP_BJM only selects the refitted BJ parameter table:
    the damping function is the BJ one, so set_damping() stores it as DAMP_BJ. */
@@ -781,8 +795,8 @@ KANGD3_FN void atom_weights(const View<R> &v, int i) {
         p[nearest] = 1.0;        // CN far from every reference: take the nearest one
     }
     for (int a = 0; a < MAXC; a++) {
-        v.p[i * MAXC + a] = static_cast<R>(p[a]);
-        v.dp[i * MAXC + a] = static_cast<R>(dp[a]);
+        v.p[i * MAXC + a] = flush_subnormal<R>(p[a]);
+        v.dp[i * MAXC + a] = flush_subnormal<R>(dp[a]);
     }
     for (int t = 0; t < v.nt; t++) {
         const int mt = v.mxc[t];
@@ -791,7 +805,7 @@ KANGD3_FN void atom_weights(const View<R> &v, int i) {
             double g = 0.0;
             if (a < mt)
                 for (int b = 0; b < m; b++) g += c6[a * MAXC + b] * p[b];
-            v.G[(static_cast<long long>(i) * v.nt + t) * MAXC + a] = static_cast<R>(g);
+            v.G[(static_cast<long long>(i) * v.nt + t) * MAXC + a] = flush_subnormal<R>(g);
         }
     }
 }
@@ -964,11 +978,11 @@ KANGD3_FN void vdw_partial(const View<R> &v, int i, int o0, int ostride, double 
 template <int OPT = 0, typename R>
 KANGD3_FN void vdw_write(const View<R> &v, int i, const double *acc) {
     if (OPT & VDW_OPT_NOEV) {
-        v.dc6i[i] = static_cast<R>(acc[0]);
+        v.dc6i[i] = flush_subnormal<R>(acc[0]);
         v.f[3 * i] = acc[1]; v.f[3 * i + 1] = acc[2]; v.f[3 * i + 2] = acc[3];
         return;
     }
-    v.dc6i[i] = static_cast<R>(acc[1]);
+    v.dc6i[i] = flush_subnormal<R>(acc[1]);
     v.f[3 * i] = acc[2]; v.f[3 * i + 1] = acc[3]; v.f[3 * i + 2] = acc[4];
     if (!v.ev) return;                                  // forces only (energy = False): no energy/virial buffer
     double *ev = v.ev + 7 * static_cast<long long>(i);
@@ -1076,7 +1090,7 @@ KANGD3_FN unsigned long long atm_gather(const View<R> &v, int i, int o0, int ost
                 AtmNb<R> &nb = out[base + cnt];
                 nb.x = dx; nb.y = dy; nb.z = dz;
                 nb.r2 = r2; nb.ir2 = static_cast<R>(1.0) / r2;
-                nb.c6 = c6; nb.dc6_over_c6 = (c6 > static_cast<R>(0)) ? (dc6 / c6) : static_cast<R>(0);
+                nb.c6 = c6; nb.dc6_over_c6 = (c6 > static_cast<R>(0)) ? flush_subnormal<R>(static_cast<double>(dc6) / static_cast<double>(c6)) : static_cast<R>(0);
                 nb.r0c_ij = v.r0c[ti * v.nt + pj.t];
                 nb.t = pj.t; nb.j = j;
             }
@@ -1133,11 +1147,11 @@ KANGD3_FN bool atm_triple(const View<R> &v, const AtmNb<R> &A, const AtmNb<R> &B
 template <int NOEV = 0, typename R>
 KANGD3_FN void atm_write(const View<R> &v, int i, const double *acc) {
     if (NOEV) {
-        v.dc6i[i] += static_cast<R>(acc[0]);
+        v.dc6i[i] = flush_subnormal<R>(static_cast<double>(v.dc6i[i]) + acc[0]);
         v.f[3 * i] += acc[1]; v.f[3 * i + 1] += acc[2]; v.f[3 * i + 2] += acc[3];
         return;
     }
-    v.dc6i[i] += static_cast<R>(acc[1]);
+    v.dc6i[i] = flush_subnormal<R>(static_cast<double>(v.dc6i[i]) + acc[1]);
     v.f[3 * i] += acc[2]; v.f[3 * i + 1] += acc[3]; v.f[3 * i + 2] += acc[4];
     if (!v.ev) return;
     double *ev = v.ev + 7 * static_cast<long long>(i);

@@ -290,7 +290,7 @@ def run_suite(device="gpu"):
         report(f"fp32 auto ({d.threads_per_atom} threads/atom): max |dF| (eV/A)", np.abs(r["forces"] - ref["forces"]).max(), 1e-5)
         report("fp32 auto: |dE| per atom (eV)", abs(r["energy"] - ref["energy"]) / len(numbers), 1e-6)
 
-        # CUDA device switching check (H2): test multi-GPU switch if >= 2 GPUs, and round-trip otherwise
+        # CUDA device switching check: test multi-GPU switch if >= 2 GPUs, and round-trip otherwise
         try:
             cudart = ctypes.CDLL("libcudart.so")
             ndev = ctypes.c_int(0)
@@ -306,9 +306,9 @@ def run_suite(device="gpu"):
         except OSError:
             pass
 
-    # Audit regression checks (H1, M1, M2, M4, L1-L5, M10/M11)
-    print(f"audit regression checks ({device})")
-    # H1: copy/deepcopy creates independent handles
+    # Regression checks (handle lifetime, validation, edge cases, install.sh guards)
+    print(f"regression checks ({device})")
+    # copy/deepcopy creates independent handles
     d_orig = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", device=device)
     d_shallow = copy.copy(d_orig)
     d_deep = copy.deepcopy(d_orig)
@@ -319,7 +319,7 @@ def run_suite(device="gpu"):
     report("copy.copy survives original del", abs(r_sh["energy"] - r_orig["energy"]), 1e-12)
     report("copy.deepcopy survives original del", abs(r_dp["energy"] - r_orig["energy"]), 1e-12)
 
-    # L1: forces-only C call fills requested atom_energy buffer with NaNs
+    # forces-only C call fills requested atom_energy buffer with NaNs
     d_noev = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", device=device)
     c_types_ae = d_noev._types(numbers)
     c_pos_ae = np.ascontiguousarray(pos, dtype=np.float64)
@@ -334,18 +334,18 @@ def run_suite(device="gpu"):
                                       ctypes.byref(c_e_ae), c_f_ae, None, c_ae) == 0
     report("forces-only C call sets atom_energy NaN", 0.0 if np.isnan(c_ae).all() else 1.0, 0.5)
 
-    # L2: empty input works on a fresh handle
+    # empty input works on a fresh handle
     d_empty = D3("bj", "pbe", device=device)
     r_empty = d_empty.compute([], np.empty((0, 3)))
     report("fresh handle handles n=0", 0.0 if (r_empty["energy"] == 0.0 and r_empty["forces"].shape == (0, 3)) else 1.0, 0.5)
 
-    # M1: coincident atoms raise RuntimeError instead of silent NaN
+    # coincident atoms and non-finite options raise RuntimeError instead of silent NaN
     pos_dup = pos.copy()
     pos_dup[1] = pos_dup[0]
     for label, bad_call in [
-        ("M1 coincident atoms", lambda: D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", device=device).compute(numbers, pos_dup, cell, pbc)),
-        ("M4 infinite cutoff", lambda: D3("bj", "pbe", cutoff=float("inf"), device=device)),
-        ("M4 NaN cell_width", lambda: D3("bj", "pbe", cell_width=float("nan"), device=device)),
+        ("coincident atoms", lambda: D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", device=device).compute(numbers, pos_dup, cell, pbc)),
+        ("infinite cutoff", lambda: D3("bj", "pbe", cutoff=float("inf"), device=device)),
+        ("NaN cell_width", lambda: D3("bj", "pbe", cell_width=float("nan"), device=device)),
     ]:
         try:
             bad_call()
@@ -354,7 +354,7 @@ def run_suite(device="gpu"):
             raised = True
         report(f"rejects {label}", 0.0 if raised else 1.0, 0.5)
 
-    # L3: non-integer atomic numbers and invalid pbc flags raise ValueError
+    # non-integer atomic numbers and invalid pbc flags raise ValueError
     for label, bad_val in [
         ("fractional atomic number", lambda: D3("bj", "pbe", device=device).compute([6.7], np.zeros((1, 3)))),
         ("boolean atomic number", lambda: D3("bj", "pbe", device=device).compute([True], np.zeros((1, 3)))),
@@ -367,7 +367,7 @@ def run_suite(device="gpu"):
             raised_v = True
         report(f"rejects {label}", 0.0 if raised_v else 1.0, 0.5)
 
-    # L4: explicit missing library path fails fast with OSError
+    # explicit missing library path fails fast with OSError
     try:
         D3(library="/nonexistent/libkangd3_missing.so")
         missing_failed = False
@@ -375,14 +375,14 @@ def run_suite(device="gpu"):
         missing_failed = True
     report("explicit missing library raises OSError", 0.0 if missing_failed else 1.0, 0.5)
 
-    # M2: fp32 fast_math=True does not drop long-range dimer (400 A, cutoff 450 A)
+    # fp32 fast_math=True does not drop long-range dimer (400 A, cutoff 450 A)
     dimer_pos = np.array([[0.0, 0.0, 0.0], [400.0, 0.0, 0.0]])
     dimer_nums = np.array([6, 6], dtype=np.int32)
     e_strict = D3("bj", "pbe", cutoff=450.0, cn_cutoff=20.0, precision="fp32", fast_math=False, device=device).compute(dimer_nums, dimer_pos)["energy"]
     e_fast = D3("bj", "pbe", cutoff=450.0, cn_cutoff=20.0, precision="fp32", fast_math=True, device=device).compute(dimer_nums, dimer_pos)["energy"]
     report("fp32 fast_math long-range dimer |dE|/|E|", abs(e_fast - e_strict) / abs(e_strict) if e_fast != 0.0 else 1.0, 1e-5)
 
-    # L5: 2D periodic slab with zero vacuum cell vector matches padded cell
+    # 2D periodic slab with zero vacuum cell vector matches padded cell
     s_num, s_pos, s_cell, s_pbc = struct_interface(False)
     s_cell_zero = s_cell.copy()
     s_cell_zero[2] = 0.0
@@ -391,7 +391,7 @@ def run_suite(device="gpu"):
     report("2D slab zero vacuum vector |dE|", abs(r_zero["energy"] - r_pad["energy"]), 1e-12)
     report("2D slab zero vacuum vector max |dF|", np.abs(r_zero["forces"] - r_pad["forces"]).max(), 1e-12)
 
-    # M10/M11: install.sh ignores unrelated examples/*.cu globs and fails when cp fails
+    # install.sh ignores unrelated examples/*.cu globs and fails when cp fails
     if bash_exe:
         base_env = {k: v for k, v in os.environ.items() if k != "KANGD3_CPU_ONLY"}
         with tempfile.TemporaryDirectory() as td:
@@ -426,7 +426,7 @@ def run_suite(device="gpu"):
                     and (lmp_ex / "src" / "pair_d3_kang.cu").read_text() == "// stale\n"
                 )
                 report("install.sh aborts when cp fails", 0.0 if cp_fail_ok else 1.0, 0.5)
-            # S5: install.sh copies Kokkos wrapper only when src/KOKKOS exists and refreshes on rerun
+            # install.sh copies Kokkos wrapper only when src/KOKKOS exists and refreshes on rerun
             lmp_nokk = Path(td) / "lmp_nokk"
             (lmp_nokk / "src").mkdir(parents=True)
             (lmp_nokk / "cmake").mkdir(parents=True)
@@ -576,29 +576,29 @@ def run_suite(device="gpu"):
         r_atm_blk = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp32", kernel="block", atm=True, rcut3=10.0, device="gpu").compute(n_if, p_if, c_if, pbc_if)
         report("ATM kernel auto matches block |dF|", np.abs(r_atm_auto["forces"] - r_atm_blk["forces"]).max(), 1e-5)
 
-    # G1: extreme short-range heavy dimer in zero/zerom fp32 must remain finite (exercises both t6d6 and t8d8 guards)
+    # extreme short-range heavy dimer in zero/zerom fp32 must remain finite (exercises both t6d6 and t8d8 guards)
     short_nums = np.array([55, 55], dtype=np.int32)   # Cs-Cs: at r = 0.01 A, both u6 > 615 and u8 > 505 overflow fp32
     short_pos = np.array([[0.0, 0.0, 0.0], [0.01, 0.0, 0.0]], dtype=np.float64)
-    for damp_g1, func_g1 in (("original", "pbe"), ("zerom", "b-p")):
-        r_g1 = D3(damp_g1, func_g1, cutoff=rc, cn_cutoff=rcn, precision="fp32", device=device).compute(short_nums, short_pos)
-        g1_ok = bool(np.isfinite(r_g1["energy"]) and np.isfinite(r_g1["forces"]).all())
-        report(f"G1 short-range {damp_g1}/{func_g1} fp32 finite", 0.0 if g1_ok else 1.0, 0.5)
+    for short_range_damp, short_range_func in (("original", "pbe"), ("zerom", "b-p")):
+        r_short_range = D3(short_range_damp, short_range_func, cutoff=rc, cn_cutoff=rcn, precision="fp32", device=device).compute(short_nums, short_pos)
+        short_range_ok = bool(np.isfinite(r_short_range["energy"]) and np.isfinite(r_short_range["forces"]).all())
+        report(f"short-range {short_range_damp}/{short_range_func} fp32 finite", 0.0 if short_range_ok else 1.0, 0.5)
 
-    # B3: alternating energy=False / energy=True steps during GPU kernel auto must converge cleanly on majority regime
+    # alternating energy=False / energy=True steps during GPU kernel auto must converge cleanly on majority regime
     if device == "gpu":
-        ref_b3 = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", kernel="thread", device="gpu").compute(n_if, p_if, c_if, pbc_if)
-        d_b3 = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp32", kernel="auto", device="gpu")
+        ref_mixed_ev = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", kernel="thread", device="gpu").compute(n_if, p_if, c_if, pbc_if)
+        d_mixed_ev = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp32", kernel="auto", device="gpu")
         for step in range(300):
-            d_b3.compute(n_if, p_if, c_if, pbc_if, energy=(step % 5 == 0))
-            if not d_b3.tuning:
+            d_mixed_ev.compute(n_if, p_if, c_if, pbc_if, energy=(step % 5 == 0))
+            if not d_mixed_ev.tuning:
                 break
-        report("B3 kernel auto converges with mixed energy=T/F (<300 calls)", 0.0 if not d_b3.tuning else 1.0, 0.5)
-        r_b3_ev = d_b3.compute(n_if, p_if, c_if, pbc_if, energy=True)
-        report("B3 post-tune forces match fp64", np.abs(r_b3_ev["forces"] - ref_b3["forces"]).max(), 1e-5)
+        report("kernel auto converges with mixed energy=T/F (<300 calls)", 0.0 if not d_mixed_ev.tuning else 1.0, 0.5)
+        r_mixed_ev = d_mixed_ev.compute(n_if, p_if, c_if, pbc_if, energy=True)
+        report("mixed energy=T/F post-tune forces match fp64", np.abs(r_mixed_ev["forces"] - ref_mixed_ev["forces"]).max(), 1e-5)
 
-    # B5: duplicate element types must deduplicate internally and match unique-type output bit-identically
-    print(f"B5 element deduplication ({device})")
-    b5_pos = np.array([
+    # duplicate element types must deduplicate internally and match unique-type output bit-identically
+    print(f"element deduplication ({device})")
+    dedup_pos = np.array([
         [0.0, 0.0, 0.0],
         [1.4, 0.0, 0.0],
         [1.4, 1.1, 0.0],
@@ -608,115 +608,115 @@ def run_suite(device="gpu"):
         [3.9, 1.2, 0.1],
         [2.6, 1.7, -0.5],
     ], dtype=np.float64)
-    b5_cell = np.diag([25.0, 25.0, 25.0]).astype(np.float64)
-    b5_orig = np.zeros(3, dtype=np.float64)
-    b5_pbc = np.array([1, 1, 1], dtype=np.int32)
-    b5_dup_z = np.array([6, 6, 1, 8, 1], dtype=np.int32)
-    b5_dup_t = np.array([0, 1, 2, 3, 4, 1, 0, 4], dtype=np.int32)
-    b5_uniq_z = np.array([6, 1, 8], dtype=np.int32)
-    b5_uniq_t = np.array([0, 0, 1, 2, 1, 0, 0, 1], dtype=np.int32)
+    dedup_cell = np.diag([25.0, 25.0, 25.0]).astype(np.float64)
+    dedup_orig = np.zeros(3, dtype=np.float64)
+    dedup_pbc = np.array([1, 1, 1], dtype=np.int32)
+    dedup_dup_z = np.array([6, 6, 1, 8, 1], dtype=np.int32)
+    dedup_dup_t = np.array([0, 1, 2, 3, 4, 1, 0, 4], dtype=np.int32)
+    dedup_uniq_z = np.array([6, 1, 8], dtype=np.int32)
+    dedup_uniq_t = np.array([0, 0, 1, 2, 1, 0, 0, 1], dtype=np.int32)
     for prec, use_atm in (("fp64", False), ("fp32", False), ("fp64", True)):
         d_dup = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision=prec, kernel="thread", atm=use_atm, rcut3=10.0 if use_atm else None, device=device)
         d_uniq = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision=prec, kernel="thread", atm=use_atm, rcut3=10.0 if use_atm else None, device=device)
-        assert d_dup._lib.kangd3_set_elements(d_dup._h, len(b5_dup_z), b5_dup_z) == 0
-        assert d_uniq._lib.kangd3_set_elements(d_uniq._h, len(b5_uniq_z), b5_uniq_z) == 0
+        assert d_dup._lib.kangd3_set_elements(d_dup._h, len(dedup_dup_z), dedup_dup_z) == 0
+        assert d_uniq._lib.kangd3_set_elements(d_uniq._h, len(dedup_uniq_z), dedup_uniq_z) == 0
         if prec == "fp64" and not use_atm:
-            report("B5 unique_elements == 3 for 5 dup types", 0.0 if d_dup.unique_elements == 3 else 1.0, 0.5)
+            report("dedup unique_elements == 3 for 5 dup types", 0.0 if d_dup.unique_elements == 3 else 1.0, 0.5)
         e_d, e_u = ctypes.c_double(0.0), ctypes.c_double(0.0)
-        f_d, f_u = np.zeros_like(b5_pos), np.zeros_like(b5_pos)
+        f_d, f_u = np.zeros_like(dedup_pos), np.zeros_like(dedup_pos)
         w_d, w_u = np.zeros(6, dtype=np.float64), np.zeros(6, dtype=np.float64)
-        assert d_dup._lib.kangd3_compute(d_dup._h, len(b5_pos), b5_pos, b5_dup_t, b5_cell, b5_orig, b5_pbc, ctypes.byref(e_d), f_d, w_d, None) == 0
-        assert d_uniq._lib.kangd3_compute(d_uniq._h, len(b5_pos), b5_pos, b5_uniq_t, b5_cell, b5_orig, b5_pbc, ctypes.byref(e_u), f_u, w_u, None) == 0
+        assert d_dup._lib.kangd3_compute(d_dup._h, len(dedup_pos), dedup_pos, dedup_dup_t, dedup_cell, dedup_orig, dedup_pbc, ctypes.byref(e_d), f_d, w_d, None) == 0
+        assert d_uniq._lib.kangd3_compute(d_uniq._h, len(dedup_pos), dedup_pos, dedup_uniq_t, dedup_cell, dedup_orig, dedup_pbc, ctypes.byref(e_u), f_u, w_u, None) == 0
         tag = f"{prec}{'_atm' if use_atm else ''}"
-        report(f"B5 dedup {tag} energy bitwise match", abs(e_d.value - e_u.value), 1e-300)
-        report(f"B5 dedup {tag} forces bitwise match", float(np.abs(f_d - f_u).max()), 1e-300)
-        report(f"B5 dedup {tag} virial bitwise match", float(np.abs(w_d - w_u).max()), 1e-300)
+        report(f"dedup {tag} energy bitwise match", abs(e_d.value - e_u.value), 1e-300)
+        report(f"dedup {tag} forces bitwise match", float(np.abs(f_d - f_u).max()), 1e-300)
+        report(f"dedup {tag} virial bitwise match", float(np.abs(w_d - w_u).max()), 1e-300)
         if prec == "fp64" and not use_atm:
-            bad_t = b5_dup_t.copy()
+            bad_t = dedup_dup_t.copy()
             bad_t[0] = 5
-            rc_oob = d_dup._lib.kangd3_compute(d_dup._h, len(b5_pos), b5_pos, bad_t, b5_cell, b5_orig, b5_pbc, ctypes.byref(e_d), f_d, w_d, None)
-            report("B5 rejects user type == nt_user (5)", 0.0 if rc_oob != 0 else 1.0, 0.5)
+            rc_oob = d_dup._lib.kangd3_compute(d_dup._h, len(dedup_pos), dedup_pos, bad_t, dedup_cell, dedup_orig, dedup_pbc, ctypes.byref(e_d), f_d, w_d, None)
+            report("dedup rejects user type == nt_user (5)", 0.0 if rc_oob != 0 else 1.0, 0.5)
 
-    # B6: non-periodic vacuum quantization keeps offsets_gen constant under small displacements and rebuilds on large jump
-    print(f"B6 non-periodic box cache ({device})")
-    rng_b6 = np.random.default_rng(42)
-    b6_base_pos = rng_b6.uniform(0.0, 18.0, size=(12, 3))
-    b6_base_pos += np.arange(12)[:, None] * 0.25  # keep atoms well separated
-    b6_nums = np.array([6, 6, 6, 6, 1, 1, 1, 1, 8, 8, 8, 8], dtype=np.int32)
-    b6_vac_cell = np.diag([200.0, 200.0, 200.0]).astype(np.float64)
-    b6_ref_cell = np.diag([400.0, 400.0, 400.0]).astype(np.float64)
-    d_b6 = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", kernel="thread", device=device)
-    d_b6_ref = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", kernel="thread", device=device)
-    r_b6_0 = d_b6.compute(b6_nums, b6_base_pos, b6_vac_cell, [False, False, False])
-    r_b6_0_ref = d_b6_ref.compute(b6_nums, b6_base_pos, b6_ref_cell, [True, True, True])
-    gen_b6_0 = d_b6.offsets_gen
-    report("B6 initial vacuum box matches 400 A ref |dE|", abs(r_b6_0["energy"] - r_b6_0_ref["energy"]), 1e-12)
-    report("B6 initial vacuum box matches 400 A ref |dF|", float(np.abs(r_b6_0["forces"] - r_b6_0_ref["forces"]).max()), 1e-12)
-    b6_cur = b6_base_pos.copy()
+    # non-periodic vacuum quantization keeps offsets_gen constant under small displacements and rebuilds on large jump
+    print(f"non-periodic box cache ({device})")
+    rng_vac = np.random.default_rng(42)
+    vac_base_pos = rng_vac.uniform(0.0, 18.0, size=(12, 3))
+    vac_base_pos += np.arange(12)[:, None] * 0.25  # keep atoms well separated
+    vac_nums = np.array([6, 6, 6, 6, 1, 1, 1, 1, 8, 8, 8, 8], dtype=np.int32)
+    vac_cell = np.diag([200.0, 200.0, 200.0]).astype(np.float64)
+    vac_ref_cell = np.diag([400.0, 400.0, 400.0]).astype(np.float64)
+    d_vac = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", kernel="thread", device=device)
+    d_vac_ref = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", kernel="thread", device=device)
+    r_vac_0 = d_vac.compute(vac_nums, vac_base_pos, vac_cell, [False, False, False])
+    r_vac_0_ref = d_vac_ref.compute(vac_nums, vac_base_pos, vac_ref_cell, [True, True, True])
+    gen_vac_0 = d_vac.offsets_gen
+    report("vacuum box initial matches 400 A ref |dE|", abs(r_vac_0["energy"] - r_vac_0_ref["energy"]), 1e-12)
+    report("vacuum box initial matches 400 A ref |dF|", float(np.abs(r_vac_0["forces"] - r_vac_0_ref["forces"]).max()), 1e-12)
+    vac_cur = vac_base_pos.copy()
     for _ in range(30):
-        b6_cur = b6_base_pos + rng_b6.uniform(-0.1, 0.1, size=b6_base_pos.shape)
-        r_b6_step = d_b6.compute(b6_nums, b6_cur, b6_vac_cell, [False, False, False])
-    gen_b6_30 = d_b6.offsets_gen
-    r_b6_30_ref = d_b6_ref.compute(b6_nums, b6_cur, b6_ref_cell, [True, True, True])
-    report("B6 offsets_gen unchanged over 30 small steps", 0.0 if (gen_b6_0 == 1 and gen_b6_30 == gen_b6_0) else 1.0, 0.5)
-    report("B6 step 29 matches 400 A ref |dE|", abs(r_b6_step["energy"] - r_b6_30_ref["energy"]), 1e-12)
-    report("B6 step 29 matches 400 A ref |dF|", float(np.abs(r_b6_step["forces"] - r_b6_30_ref["forces"]).max()), 1e-12)
-    b6_jump = b6_cur.copy()
-    b6_jump[0, 0] = b6_cur[:, 0].max() + 20.0
-    r_b6_jump = d_b6.compute(b6_nums, b6_jump, b6_vac_cell, [False, False, False])
-    r_b6_jump_ref = d_b6_ref.compute(b6_nums, b6_jump, b6_ref_cell, [True, True, True])
-    report("B6 offsets_gen increments on large jump", 0.0 if d_b6.offsets_gen > gen_b6_30 else 1.0, 0.5)
-    report("B6 jump matches 400 A ref |dE|", abs(r_b6_jump["energy"] - r_b6_jump_ref["energy"]), 1e-12)
-    report("B6 jump matches 400 A ref |dF|", float(np.abs(r_b6_jump["forces"] - r_b6_jump_ref["forces"]).max()), 1e-12)
+        vac_cur = vac_base_pos + rng_vac.uniform(-0.1, 0.1, size=vac_base_pos.shape)
+        r_vac_step = d_vac.compute(vac_nums, vac_cur, vac_cell, [False, False, False])
+    gen_vac_30 = d_vac.offsets_gen
+    r_vac_30_ref = d_vac_ref.compute(vac_nums, vac_cur, vac_ref_cell, [True, True, True])
+    report("vacuum box offsets_gen unchanged over 30 small steps", 0.0 if (gen_vac_0 == 1 and gen_vac_30 == gen_vac_0) else 1.0, 0.5)
+    report("vacuum box step 29 matches 400 A ref |dE|", abs(r_vac_step["energy"] - r_vac_30_ref["energy"]), 1e-12)
+    report("vacuum box step 29 matches 400 A ref |dF|", float(np.abs(r_vac_step["forces"] - r_vac_30_ref["forces"]).max()), 1e-12)
+    vac_jump = vac_cur.copy()
+    vac_jump[0, 0] = vac_cur[:, 0].max() + 20.0
+    r_vac_jump = d_vac.compute(vac_nums, vac_jump, vac_cell, [False, False, False])
+    r_vac_jump_ref = d_vac_ref.compute(vac_nums, vac_jump, vac_ref_cell, [True, True, True])
+    report("vacuum box offsets_gen increments on large jump", 0.0 if d_vac.offsets_gen > gen_vac_30 else 1.0, 0.5)
+    report("vacuum box jump matches 400 A ref |dE|", abs(r_vac_jump["energy"] - r_vac_jump_ref["energy"]), 1e-12)
+    report("vacuum box jump matches 400 A ref |dF|", float(np.abs(r_vac_jump["forces"] - r_vac_jump_ref["forces"]).max()), 1e-12)
     # Triclinic mixed-periodicity non-periodic stability
-    b6_tri_lat = np.array([[20.0, 0.0, 0.0], [10.0, 20.0, 0.0], [0.0, 0.0, 200.0]], dtype=np.float64)
-    b6_tri_pos = np.array([[2.0, 2.0, 10.0], [4.0, 5.0, 12.0], [8.0, 7.0, 14.5], [12.0, 11.0, 17.0]], dtype=np.float64)
-    b6_tri_nums = np.array([13, 13, 6, 8], dtype=np.int32)
-    d_b6_tri = D3("bj", "pbe", cutoff=25.0, cn_cutoff=15.0, precision="fp64", kernel="thread", device=device)
-    d_b6_tri.compute(b6_tri_nums, b6_tri_pos, b6_tri_lat, [True, False, False])
-    gen_tri_0 = d_b6_tri.offsets_gen
+    vac_tri_lat = np.array([[20.0, 0.0, 0.0], [10.0, 20.0, 0.0], [0.0, 0.0, 200.0]], dtype=np.float64)
+    vac_tri_pos = np.array([[2.0, 2.0, 10.0], [4.0, 5.0, 12.0], [8.0, 7.0, 14.5], [12.0, 11.0, 17.0]], dtype=np.float64)
+    vac_tri_nums = np.array([13, 13, 6, 8], dtype=np.int32)
+    d_vac_tri = D3("bj", "pbe", cutoff=25.0, cn_cutoff=15.0, precision="fp64", kernel="thread", device=device)
+    d_vac_tri.compute(vac_tri_nums, vac_tri_pos, vac_tri_lat, [True, False, False])
+    gen_tri_0 = d_vac_tri.offsets_gen
     for _ in range(10):
-        b6_tri_step = b6_tri_pos + rng_b6.uniform(-0.05, 0.05, size=b6_tri_pos.shape)
-        r_b6_tri = d_b6_tri.compute(b6_tri_nums, b6_tri_step, b6_tri_lat, [True, False, False])
-    report("B6 triclinic offsets_gen stable over 10 steps", 0.0 if d_b6_tri.offsets_gen == gen_tri_0 else 1.0, 0.5)
-    b6_tri_ref_lat = b6_tri_lat.copy()
-    b6_tri_ref_lat[1] *= 10.0
-    b6_tri_ref_lat[2] *= 2.0
-    r_b6_tri_ref = D3("bj", "pbe", cutoff=25.0, cn_cutoff=15.0, precision="fp64", kernel="thread", device=device).compute(b6_tri_nums, b6_tri_step, b6_tri_ref_lat, [True, True, True])
-    report("B6 triclinic step 10 matches ref |dF|", float(np.abs(r_b6_tri["forces"] - r_b6_tri_ref["forces"]).max()), 1e-12)
+        vac_tri_step = vac_tri_pos + rng_vac.uniform(-0.05, 0.05, size=vac_tri_pos.shape)
+        r_vac_tri = d_vac_tri.compute(vac_tri_nums, vac_tri_step, vac_tri_lat, [True, False, False])
+    report("vacuum triclinic offsets_gen stable over 10 steps", 0.0 if d_vac_tri.offsets_gen == gen_tri_0 else 1.0, 0.5)
+    vac_tri_ref_lat = vac_tri_lat.copy()
+    vac_tri_ref_lat[1] *= 10.0
+    vac_tri_ref_lat[2] *= 2.0
+    r_vac_tri_ref = D3("bj", "pbe", cutoff=25.0, cn_cutoff=15.0, precision="fp64", kernel="thread", device=device).compute(vac_tri_nums, vac_tri_step, vac_tri_ref_lat, [True, True, True])
+    report("vacuum triclinic step 10 matches ref |dF|", float(np.abs(r_vac_tri["forces"] - r_vac_tri_ref["forces"]).max()), 1e-12)
 
-    # B1 / B2: GPU autotuner VdwMinBlocks runtime cap & conditional wfac=0.20 expansion
+    # GPU autotuner VdwMinBlocks runtime occupancy cap & conditional wfac=0.20 expansion
     if device == "gpu":
-        print("B1 / B2 GPU autotuner checks")
-        report("B1 fp32 auto vdw_cap in {0, 1}", 0.0 if d_tune.vdw_cap in (0, 1) else 1.0, 0.5)
-        # Tile interface_ppp 3x3x1 (~9,018 atoms) so RTX 4090 selects tpa <= 32 and actually runs the B1 cap_trials_left trial
-        shifts_b1 = [ix * c_if[0] + iy * c_if[1] for ix in range(3) for iy in range(3)]
-        n_b1 = np.tile(n_if, len(shifts_b1))
-        p_b1 = np.concatenate([p_if + sh for sh in shifts_b1])
-        c_b1 = c_if * np.array([[3.0], [3.0], [1.0]])
-        d_b1_big = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp32", kernel="auto", prune=False, device="gpu")
+        print("GPU autotuner occupancy-cap and wfac=0.20 checks")
+        report("fp32 auto vdw_cap in {0, 1}", 0.0 if d_tune.vdw_cap in (0, 1) else 1.0, 0.5)
+        # Tile interface_ppp 3x3x1 (~9,018 atoms) so RTX 4090 selects tpa <= 32 and actually runs the cap_trials_left trial
+        cap_shifts = [ix * c_if[0] + iy * c_if[1] for ix in range(3) for iy in range(3)]
+        n_cap = np.tile(n_if, len(cap_shifts))
+        p_cap = np.concatenate([p_if + sh for sh in cap_shifts])
+        c_cap = c_if * np.array([[3.0], [3.0], [1.0]])
+        d_cap_big = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp32", kernel="auto", prune=False, device="gpu")
         for _ in range(300):
-            r_b1_big = d_b1_big.compute(n_b1, p_b1, c_b1, pbc_if)
-            if not d_b1_big.tuning:
+            r_cap_big = d_cap_big.compute(n_cap, p_cap, c_cap, pbc_if)
+            if not d_cap_big.tuning:
                 break
-        r_b1_big_ref = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", kernel="block", device="gpu").compute(n_b1, p_b1, c_b1, pbc_if)
-        report("B1 large fp32 auto (prune=False) converges", 0.0 if not d_b1_big.tuning else 1.0, 0.5)
-        report("B1 large fp32 auto exercises tpa <= 32", 0.0 if (1 <= d_b1_big.threads_per_atom <= 32) else 1.0, 0.5)
-        report("B1 large fp32 auto vdw_cap in {0, 1}", 0.0 if d_b1_big.vdw_cap in (0, 1) else 1.0, 0.5)
-        report("B1 large fp32 auto matches fp64 |dF|", np.abs(r_b1_big["forces"] - r_b1_big_ref["forces"]).max(), 1e-5)
-        d_b2_64 = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", kernel="auto", device="gpu")
+        r_cap_big_ref = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", kernel="block", device="gpu").compute(n_cap, p_cap, c_cap, pbc_if)
+        report("large fp32 auto (prune=False) converges", 0.0 if not d_cap_big.tuning else 1.0, 0.5)
+        report("large fp32 auto exercises tpa <= 32", 0.0 if (1 <= d_cap_big.threads_per_atom <= 32) else 1.0, 0.5)
+        report("large fp32 auto vdw_cap in {0, 1}", 0.0 if d_cap_big.vdw_cap in (0, 1) else 1.0, 0.5)
+        report("large fp32 auto matches fp64 |dF|", np.abs(r_cap_big["forces"] - r_cap_big_ref["forces"]).max(), 1e-5)
+        d_fp64_auto = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", kernel="auto", device="gpu")
         for _ in range(300):
-            r_b2_64 = d_b2_64.compute(n_if, p_if, c_if, pbc_if)
-            if not d_b2_64.tuning:
+            r_fp64_auto = d_fp64_auto.compute(n_if, p_if, c_if, pbc_if)
+            if not d_fp64_auto.tuning:
                 break
         wbase_rc = max(rcn, (21.1670904 / 50.2021628) * rc)
-        report("B2 fp64 auto converges (<300 calls)", 0.0 if not d_b2_64.tuning else 1.0, 0.5)
-        report("B2 fp64 auto keeps vdw_cap == 1", 0.0 if d_b2_64.vdw_cap == 1 else 1.0, 0.5)
-        report("B2 fp64 auto cell_width positive", 0.0 if d_b2_64.cell_width > 0.0 else 1.0, 0.5)
-        report("B2 ATM skips wfac=0.20 (>= 0.25*wbase)", 0.0 if d_atm_auto.cell_width >= 0.25 * wbase_rc - 1e-6 else 1.0, 0.5)
-        report("B2 fp64 auto matches thread |dF|", np.abs(r_b2_64["forces"] - ref_b3["forces"]).max(), 1e-10)
+        report("fp64 auto converges (<300 calls)", 0.0 if not d_fp64_auto.tuning else 1.0, 0.5)
+        report("fp64 auto keeps vdw_cap == 1", 0.0 if d_fp64_auto.vdw_cap == 1 else 1.0, 0.5)
+        report("fp64 auto cell_width positive", 0.0 if d_fp64_auto.cell_width > 0.0 else 1.0, 0.5)
+        report("ATM auto skips wfac=0.20 (>= 0.25*wbase)", 0.0 if d_atm_auto.cell_width >= 0.25 * wbase_rc - 1e-6 else 1.0, 0.5)
+        report("fp64 auto matches thread |dF|", np.abs(r_fp64_auto["forces"] - ref_mixed_ev["forces"]).max(), 1e-10)
 
-        # S3 / S4: PyTorch CUDA zero-copy compute_torch checks (skipped cleanly when torch/CUDA unavailable)
+        # PyTorch CUDA zero-copy compute_torch checks (skipped cleanly when torch/CUDA unavailable)
         try:
             import torch  # noqa: PLC0415
             has_cuda_torch = bool(torch.cuda.is_available())
@@ -726,7 +726,7 @@ def run_suite(device="gpu"):
         if not has_cuda_torch:
             print("PyTorch CUDA not available: compute_torch checks skipped")
         else:
-            print("S3 / S4 PyTorch CUDA zero-copy checks")
+            print("PyTorch CUDA zero-copy checks")
             for name_t, (nums_t, pos_t, cell_t, pbc_loop) in [
                 ("triclinic_small", struct_triclinic_small()),
                 ("interface_ppp", struct_interface(True)),
@@ -810,19 +810,19 @@ def run_suite(device="gpu"):
                 report(f"torch ATM {prec_a} |dE|/|E|", abs(r_pt_a["energy"].item() - r_ref_a["energy"]) / abs(r_ref_a["energy"]), tol_a)
                 report(f"torch ATM {prec_a} max |dF|/|F|", float(np.abs(r_pt_a["forces"].cpu().numpy() - r_ref_a["forces"]).max()) / float(np.abs(r_ref_a["forces"]).max()), tol_a)
 
-            # Non-periodic cell=None + B6 offsets_gen stability
-            b6_np_pos_g = torch.as_tensor(b6_base_pos, dtype=torch.float64, device="cuda")
-            b6_np_num_g = torch.as_tensor(b6_nums, dtype=torch.int32, device="cuda")
+            # Non-periodic cell=None + offsets_gen stability
+            vac_np_pos_g = torch.as_tensor(vac_base_pos, dtype=torch.float64, device="cuda")
+            vac_np_num_g = torch.as_tensor(vac_nums, dtype=torch.int32, device="cuda")
             d_pt_np = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", kernel="thread", device="gpu")
             d_pt_np.set_elements([6, 1, 8])
-            r_pt_np0 = d_pt_np.compute_torch(b6_np_num_g, b6_np_pos_g, cell=None, pbc=False)
+            r_pt_np0 = d_pt_np.compute_torch(vac_np_num_g, vac_np_pos_g, cell=None, pbc=False)
             g_pt0 = d_pt_np.offsets_gen
             g_pt = torch.Generator(device="cuda").manual_seed(7)
             for _ in range(10):
-                noise_pt = (torch.rand(b6_np_pos_g.shape, dtype=torch.float64, device="cuda", generator=g_pt) - 0.5) * 0.1
-                b6_np_step = b6_np_pos_g + noise_pt
-                r_pt_np = d_pt_np.compute_torch(b6_np_num_g, b6_np_step, cell=None, pbc=False)
-            r_np_ref = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", kernel="thread", device="gpu").compute(b6_nums, b6_np_step.cpu().numpy(), b6_ref_cell, [True, True, True])
+                noise_pt = (torch.rand(vac_np_pos_g.shape, dtype=torch.float64, device="cuda", generator=g_pt) - 0.5) * 0.1
+                vac_np_step = vac_np_pos_g + noise_pt
+                r_pt_np = d_pt_np.compute_torch(vac_np_num_g, vac_np_step, cell=None, pbc=False)
+            r_np_ref = D3("bj", "pbe", cutoff=rc, cn_cutoff=rcn, precision="fp64", kernel="thread", device="gpu").compute(vac_nums, vac_np_step.cpu().numpy(), vac_ref_cell, [True, True, True])
             report("torch non-periodic offsets_gen stable", 0.0 if d_pt_np.offsets_gen == g_pt0 else 1.0, 0.5)
             report("torch non-periodic cell=None matches ref |dF|", float(np.abs(r_pt_np["forces"].cpu().numpy() - r_np_ref["forces"]).max()), 1e-12)
             assert torch.isfinite(r_pt_np0["energy"]).item()
@@ -978,6 +978,28 @@ def run_suite(device="gpu"):
                 None, None, None, 6, 1, 0, None,
             )
             report("C API device rejects overlapping force strides", 0.0 if rc_ov != 0 else 1.0, 0.5)
+
+    # High-CN FCC Al subnormal weight regression (fp32 vs fp64, 2B and ATM; a=4.10 A puts CN ~ 8.0, p[1] ~ 1e-41)
+    print(f"high-CN FCC Al subnormal regression ({device})")
+    a_al = 4.10
+    al_basis = np.array([[0.0, 0.0, 0.0], [0.0, 0.5, 0.5], [0.5, 0.0, 0.5], [0.5, 0.5, 0.0]], dtype=np.float64)
+    al_pos = np.array([(b + np.array([ix, iy, iz])) * a_al
+                       for ix in range(2) for iy in range(2) for iz in range(2) for b in al_basis], dtype=np.float64)
+    al_cell = np.eye(3, dtype=np.float64) * (2.0 * a_al)
+    al_nums = np.full(len(al_pos), 13, dtype=np.int32)
+    al_pbc = np.array([True, True, True])
+    for mode_lbl, atm_kw in [("2B", {}), ("ATM", {"atm": True, "rcut3": 15.0})]:
+        r64_al = D3("bj", "pbe", cutoff=30.0, cn_cutoff=15.0, precision="fp64", device=device, **atm_kw).compute(
+            al_nums, al_pos, al_cell, al_pbc
+        )
+        r32_al = D3("bj", "pbe", cutoff=30.0, cn_cutoff=15.0, precision="fp32", device=device, **atm_kw).compute(
+            al_nums, al_pos, al_cell, al_pbc
+        )
+        fin_al = (np.isfinite(r64_al["energy"]) and np.isfinite(r32_al["energy"])
+                  and bool(np.isfinite(r64_al["forces"]).all()) and bool(np.isfinite(r32_al["forces"]).all()))
+        report(f"FCC Al {mode_lbl} fp32/fp64 finite", 0.0 if fin_al else 1.0, 0.5)
+        report(f"FCC Al {mode_lbl} |dE|/N (fp32 vs fp64)", abs(r32_al["energy"] - r64_al["energy"]) / len(al_nums), 1e-6)
+        report(f"FCC Al {mode_lbl} max |dF| (fp32 vs fp64)", float(np.abs(r32_al["forces"] - r64_al["forces"]).max()), 1e-5)
 
     # CPU-only fail-closed contract checks (zero GPU->CPU fallback)
     if not has_cuda():

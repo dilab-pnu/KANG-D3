@@ -107,3 +107,30 @@ jobs:
           ')"
           echo "Loaded installed wheel library: $LIB_PATH"
           KANGD3_LIB="$LIB_PATH" KANGD3_REQUIRE_DFTD3=1 "$RUNNER_TEMP/kangd3-venv/bin/python" "$GITHUB_WORKSPACE/python/tests/test_kangd3.py" cpu
+
+      - name: C++ FP_SUBNORMAL buffer check (FCC Al a=4.10 A, 2B and ATM fp32)
+        shell: bash
+        run: |
+          g++ -O2 -fopenmp -Isrc test/test_cpu.cpp -o "$RUNNER_TEMP/test_cpu"
+          "$RUNNER_TEMP/kangd3-venv/bin/python" - "$RUNNER_TEMP/test_cpu" "$RUNNER_TEMP" <<'PY'
+          import os, subprocess, sys
+          exe, tmp = sys.argv[1], sys.argv[2]
+          a = 4.10
+          basis = [(0.0, 0.0, 0.0), (0.0, 0.5, 0.5), (0.5, 0.0, 0.5), (0.5, 0.5, 0.0)]
+          sfile = os.path.join(tmp, "fcc_al_410.txt")
+          ofile = os.path.join(tmp, "fcc_al_410.out")
+          with open(sfile, "w", encoding="utf-8") as f:
+              f.write("32\n")
+              f.write(f"{2*a} 0 0\n0 {2*a} 0\n0 0 {2*a}\n1 1 1\n")
+              for ix in range(2):
+                  for iy in range(2):
+                      for iz in range(2):
+                          for bx, by, bz in basis:
+                              f.write(f"13 {(ix + bx) * a:.10f} {(iy + by) * a:.10f} {(iz + bz) * a:.10f}\n")
+          for label, extra in (("2B", {}), ("ATM", {"KANGD3_TEST_ATM": "1600.0"})):
+              env = {**os.environ, **extra}
+              if not extra:
+                  env.pop("KANGD3_TEST_ATM", None)
+              subprocess.run([exe, sfile, "bj", "pbe", "fp32", "9000.0", "1600.0", "20.0", ofile], check=True, env=env)
+              print(f"C++ FP_SUBNORMAL FCC Al {label} fp32: PASS")
+          PY

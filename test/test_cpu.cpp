@@ -21,6 +21,7 @@
 */
 
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -75,6 +76,17 @@ static void group_cnforce(const View<R> &v, int i) {
 }
 
 template <typename R>
+static void assert_no_subnormal(const char *name, const std::vector<R> &buf) {
+    for (size_t idx = 0; idx < buf.size(); idx++) {
+        if (std::fpclassify(buf[idx]) == FP_SUBNORMAL) {
+            std::fprintf(stderr, "ERROR: subnormal stored in %s[%zu] = %.17g\n",
+                         name, idx, static_cast<double>(buf[idx]));
+            std::exit(1);
+        }
+    }
+}
+
+template <typename R>
 static void run(const CellGrid &g, const TypePars &tp, const Damping &dmp, double rthr, double cnthr,
                 double &energy, double *virial, std::vector<double> &f_out, std::vector<double> &cn_out) {
     const int n = g.n, nt = tp.nt;
@@ -116,11 +128,16 @@ static void run(const CellGrid &g, const TypePars &tp, const Damping &dmp, doubl
     for (int i = 0; i < n; i++) { if (block) group_cn(v, i); else atom_cn(v, i); }
     #pragma omp parallel for
     for (int i = 0; i < n; i++) atom_weights(v, i);
+    assert_no_subnormal("p", p);
+    assert_no_subnormal("dp", dp);
+    assert_no_subnormal("G", G);
     #pragma omp parallel for schedule(dynamic, 8)
     for (int i = 0; i < n; i++) { if (block) group_vdw(v, i); else if (noev) atom_vdw<VDW_OPT_NOEV>(v, i); else atom_vdw<0>(v, i); }
+    assert_no_subnormal("dc6i(vdw)", dc6i);
     if (use_atm) {
         #pragma omp parallel for schedule(dynamic, 1)
         for (int i = 0; i < n; i++) atom_atm(v, i);
+        assert_no_subnormal("dc6i(atm)", dc6i);
     }
     #pragma omp parallel for schedule(dynamic, 8)
     for (int i = 0; i < n; i++) { if (block) group_cnforce(v, i); else atom_cnforce(v, i); }

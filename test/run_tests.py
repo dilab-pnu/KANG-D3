@@ -155,6 +155,27 @@ def main():
     ok_bad_damp = bad_damp.returncode != 0 and 'unknown damping' in bad_damp.stderr
     print(f'unknown damping rejected by test_cpu: {"PASS" if ok_bad_damp else "FAIL"}')
 
+    # High-CN FCC Al (a = 4.10 A -> CN ~ 8.0, p[1] ~ 1e-41 pre-fix): test_cpu asserts zero FP_SUBNORMAL stored in buffers.
+    a_al = 4.10
+    al_basis = np.array([[0.0, 0.0, 0.0], [0.0, 0.5, 0.5], [0.5, 0.0, 0.5], [0.5, 0.5, 0.0]], dtype=float)
+    al_pos = np.array(
+        [(b + np.array([ix, iy, iz])) * a_al for ix in range(2) for iy in range(2) for iz in range(2) for b in al_basis],
+        dtype=float,
+    )
+    al_cell = np.eye(3, dtype=float) * (2.0 * a_al)
+    al_nums = np.full(len(al_pos), 13, dtype=int)
+    ok_subnormal = True
+    for s_name, s_atm in (('fcc_al_subnormal_2b', None), ('fcc_al_subnormal_atm', CNTHR)):
+        try:
+            e_al, f_al, w_al, _ = ours(s_name, al_nums, al_pos, al_cell, (1, 1, 1), 'bj', 'fp32', 20.0, atm_rthr3=s_atm)
+            if not (np.isfinite(e_al) and np.isfinite(f_al).all() and np.isfinite(w_al).all()):
+                ok_subnormal = False
+                print(f'{s_name}: non-finite output')
+        except subprocess.CalledProcessError as ex:
+            ok_subnormal = False
+            print(f'{s_name}: {ex.stderr.strip()}')
+    print(f'high-CN FCC Al (a=4.10 A) zero FP_SUBNORMAL buffer check (2B+ATM fp32): {"PASS" if ok_subnormal else "FAIL"}')
+
     print()
     for key in sorted(worst):
         print(f'worst {key[0]} {key[1]:6s}: energy {worst[key][0]:.1e}, force {worst[key][1]:.1e}, virial {worst[key][2]:.1e}')
@@ -166,7 +187,8 @@ def main():
     print('fp32 production build within single-precision tolerance:', 'PASS' if ok32 else 'FAIL')
     print('supercell replication consistency (fp64):', 'PASS' if ok_rep else 'FAIL')
     print('forces-only run (energy = False) gives the same forces:', 'PASS' if ok_noev else 'FAIL')
-    sys.exit(0 if (ok64 and ok32 and ok_rep and ok_noev and ok_bad_damp) else 1)
+    print('high-CN FCC Al subnormal buffer flush (fp32 2B+ATM):', 'PASS' if ok_subnormal else 'FAIL')
+    sys.exit(0 if (ok64 and ok32 and ok_rep and ok_noev and ok_bad_damp and ok_subnormal) else 1)
 
 
 if __name__ == '__main__':
