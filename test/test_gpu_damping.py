@@ -131,7 +131,7 @@ def structure():
     return numbers, pos, cell
 
 
-def eval_sdftd3(model, par):
+def eval_simple_dftd3(model, par):
     res = model.get_dispersion(par, grad=True)
     sig = res["virial"]
     vir = -np.array([sig[0, 0], sig[1, 1], sig[2, 2], sig[0, 1], sig[0, 2], sig[1, 2]], dtype=np.float64) * HARTREE
@@ -199,7 +199,7 @@ def main():
     r2scan_db_err = None
 
     for kind, fn, s6, p1, s8, p2 in entries:
-        e_exp, f_exp, w_exp = eval_sdftd3(model, explicit_param(kind, s6, p1, s8, p2))
+        e_exp, f_exp, w_exp = eval_simple_dftd3(model, explicit_param(kind, s6, p1, s8, p2))
         par_db, db_name = resolve_db_param(kind, fn)
         if par_db is None:
             no_db.append((kind, fn, db_name))
@@ -207,7 +207,7 @@ def main():
             db_max = float("nan")
             ok = False
         else:
-            e_db, f_db, w_db = eval_sdftd3(model, par_db)
+            e_db, f_db, w_db = eval_simple_dftd3(model, par_db)
             db_err = rel_errs(e_db, f_db, w_db, e_exp, f_exp, w_exp)
             db_max = float(np.max(db_err))
             db_str = db_name

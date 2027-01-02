@@ -65,14 +65,14 @@ def ref(z, pos, cell, pbc, damping, func, s9):
     return r['energy'] * HARTREE, -r['gradient'] * HARTREE / BOHR, vir
 
 
-def ours(z, pos, cell, pbc, damping, func, prec, atm, rcut3=None, cn=RC):
+def run_kangd3_gpu(z, pos, cell, pbc, damping, func, prec, atm, rcut3=None, cn=RC):
     d = D3(damping=damping, functional=func, cutoff=CUT, cn_cutoff=cn, precision=prec, atm=atm, rcut3=rcut3)
     return d.compute(z, pos, cell, pbc)
 
 
 def dump_off(path):
     z, pos, cell, pbc = struct_triclinic_small()
-    r = ours(z, pos, cell, True, 'bj', 'pbe', 'fp64', False)
+    r = run_kangd3_gpu(z, pos, cell, True, 'bj', 'pbe', 'fp64', False)
     np.savez(path, off_e=r['energy'], off_f=r['forces'], off_v=r['virial'])
 
 
@@ -95,8 +95,8 @@ def main():
             e_ref, f_ref = e1 - e0, f1 - f0
             dmp = 'original' if damping == 'zero' else damping
             for prec in ('fp64', 'fp32'):
-                a = ours(z, pos, cell, pbc, dmp, func, prec, True)
-                b = ours(z, pos, cell, pbc, dmp, func, prec, False)
+                a = run_kangd3_gpu(z, pos, cell, pbc, dmp, func, prec, True)
+                b = run_kangd3_gpu(z, pos, cell, pbc, dmp, func, prec, False)
                 e, f = a['energy'] - b['energy'], a['forces'] - b['forces']
                 err = [abs(e - e_ref) / abs(e_ref), np.abs(f - f_ref).max() / np.abs(f_ref).max(), 0.0]
                 if pbc:
@@ -111,8 +111,8 @@ def main():
     z, pos, cell, pbc = struct_triclinic_small()
     print('\ndeterminism (two runs, fp64 and fp32)')
     for prec in ('fp64', 'fp32'):
-        r1 = ours(z, pos, cell, True, 'bj', 'pbe', prec, True)
-        r2 = ours(z, pos, cell, True, 'bj', 'pbe', prec, True)
+        r1 = run_kangd3_gpu(z, pos, cell, True, 'bj', 'pbe', prec, True)
+        r2 = run_kangd3_gpu(z, pos, cell, True, 'bj', 'pbe', prec, True)
         same = r1['energy'] == r2['energy'] and (r1['forces'] == r2['forces']).all() and (r1['virial'] == r2['virial']).all()
         ok &= bool(same)
         print(f'  {prec}: bit-identical = {same}')
@@ -131,14 +131,14 @@ def main():
         m.set_realspace_cutoff(CUT / BOHR, 10.0 / BOHR, RC / BOHR)
         return m.get_dispersion(RationalDampingParam(s9=s9, **PBE_BJ), grad=False)['energy'] * HARTREE
     e_ref = eatm(1.0) - eatm(0.0)
-    e = ours(z, pos, cell, True, 'bj', 'pbe', 'fp64', True, rcut3=10.0)['energy'] - ours(z, pos, cell, True, 'bj', 'pbe', 'fp64', False)['energy']
+    e = run_kangd3_gpu(z, pos, cell, True, 'bj', 'pbe', 'fp64', True, rcut3=10.0)['energy'] - run_kangd3_gpu(z, pos, cell, True, 'bj', 'pbe', 'fp64', False)['energy']
     err = abs(e - e_ref) / abs(e_ref)
     ok &= err < 2e-6
     print(f'  E_atm {e:.8e} eV, rel. diff to dftd3 {err:.1e}')
 
     print('\nrcut3 > cn_cutoff must fail:', end=' ')
     try:
-        ours(z, pos, cell, True, 'bj', 'pbe', 'fp64', True, rcut3=25.0)
+        run_kangd3_gpu(z, pos, cell, True, 'bj', 'pbe', 'fp64', True, rcut3=25.0)
         print('NO ERROR'); ok = False
     except Exception as ex:
         print('error as expected (%s)' % str(ex)[:60])

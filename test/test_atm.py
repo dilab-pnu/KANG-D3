@@ -12,7 +12,7 @@ import numpy as np
 from dftd3.interface import DispersionModel, RationalDampingParam, ZeroDampingParam
 
 from structures import struct_triclinic_small
-from run_tests import (AU_TO_ANG, CNTHR, EXE_CODATA, PBE_BJ, PBE_ZERO, RTHR, build_exe, ours as run_ours)
+from run_tests import (AU_TO_ANG, CNTHR, EXE_CODATA, PBE_BJ, PBE_ZERO, RTHR, build_exe, run_kangd3_cpu as run_cpu_exe)
 
 RTHR3 = CNTHR                                  # Bohr^2: 40 Bohr, the dftd3 default
 rng = np.random.default_rng(7)
@@ -34,9 +34,9 @@ def ref(numbers, pos, cell, damping, s9):
     return r['energy'], -r['gradient'], -np.array([sig[0, 0], sig[1, 1], sig[2, 2], sig[0, 1], sig[0, 2], sig[1, 2]])
 
 
-def ours(tag, numbers, pos, cell, damping, atm):
-    e, f, vir, _ = run_ours(tag, numbers, pos, cell, [1, 1, 1], damping, 'fp64', 20.0,
-                            exe=EXE_CODATA, atm_rthr3=RTHR3 if atm else None)
+def run_kangd3_cpu(tag, numbers, pos, cell, damping, atm):
+    e, f, vir, _ = run_cpu_exe(tag, numbers, pos, cell, [1, 1, 1], damping, 'fp64', 20.0,
+                               exe=EXE_CODATA, atm_rthr3=RTHR3 if atm else None)
     return e, f, vir
 
 
@@ -51,8 +51,8 @@ def main():
             e1, f1, w1 = ref(numbers, pos, cell, damping, 1.0)
             e0, f0, w0 = ref(numbers, pos, cell, damping, 0.0)
             e_ref, f_ref, w_ref = e1 - e0, f1 - f0, w1 - w0
-            a, fa, wa = ours('a', numbers, pos, cell, damping, True)
-            b, fb, wb = ours('b', numbers, pos, cell, damping, False)
+            a, fa, wa = run_kangd3_cpu('a', numbers, pos, cell, damping, True)
+            b, fb, wb = run_kangd3_cpu('b', numbers, pos, cell, damping, False)
             e, f, w = a - b, fa - fb, wa - wb
             err = [abs(e - e_ref) / abs(e_ref), np.abs(f - f_ref).max() / np.abs(f_ref).max(),
                    np.abs(w - w_ref).max() / np.abs(w_ref).max()]
@@ -61,7 +61,7 @@ def main():
 
     print('\nforces of the full run (two-body + ATM) vs central finite differences (cluster, fp64)')
     numbers, pos, cell, _ = struct_cluster()
-    _, f_full, _ = ours('c', numbers, pos, cell, 'bj', True)
+    _, f_full, _ = run_kangd3_cpu('c', numbers, pos, cell, 'bj', True)
     h = 2.0e-4                                   # Angstrom
     worst = 0.0
     for i in (0, 4, 10):
@@ -69,8 +69,8 @@ def main():
             pp, pm = pos.copy(), pos.copy()
             pp[i, k] += h
             pm[i, k] -= h
-            ep = ours('p', numbers, pp, cell, 'bj', True)[0]
-            em = ours('m', numbers, pm, cell, 'bj', True)[0]
+            ep = run_kangd3_cpu('p', numbers, pp, cell, 'bj', True)[0]
+            em = run_kangd3_cpu('m', numbers, pm, cell, 'bj', True)[0]
             f_fd = -(ep - em) / (2 * h / AU_TO_ANG)        # Ha/Bohr
             worst = max(worst, abs(f_fd - f_full[i, k]) / np.abs(f_full).max())
     ok &= worst < 1e-6
