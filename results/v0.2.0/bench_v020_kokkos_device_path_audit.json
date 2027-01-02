@@ -1,0 +1,12 @@
+{
+  "v020_kk_d3": {
+    "meaning": "device path selected (internal upload timer = 0.0) vs host fallback (> 0.0); hardware cudaMemcpy count requires nsys --trace=cuda",
+    "upload_s": 0.0,
+    "timing_line": "upload 0.0000 | CN"
+  },
+  "v020_host_d3": {
+    "meaning": "device path selected (internal upload timer = 0.0) vs host fallback (> 0.0); hardware cudaMemcpy count requires nsys --trace=cuda",
+    "upload_s": 0.0008,
+    "timing_line": "upload 0.0008 | CN"
+  }
+}

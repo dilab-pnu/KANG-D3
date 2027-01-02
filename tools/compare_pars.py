@@ -16,13 +16,15 @@ def nums(text):
 
 
 # ---------------- SevenNet ----------------
-hdr = open(f'{sev_dir}/pair_d3_pars.h').read()
+with open(f'{sev_dir}/pair_d3_pars.h', encoding='utf-8') as f:
+    hdr = f.read()
 i_r0 = hdr.index('#define R0AB_TABLE')
 i_c6 = hdr.index('#define C6AB_TABLE')
 sev_r0ab = np.array(nums(hdr[i_r0:i_c6].split('\n', 1)[0] + hdr[i_r0:i_c6].split('{', 1)[1])).reshape(94, 94)
 sev_c6 = np.array(nums(hdr[i_c6:].split('{', 1)[1])).reshape(-1, 5)
 
-cu = open(f'{sev_dir}/pair_d3.cu').read()
+with open(f'{sev_dir}/pair_d3.cu', encoding='utf-8') as f:
+    cu = f.read()
 
 
 def cu_array(name):
@@ -34,14 +36,16 @@ sev_r2r4 = cu_array('r2r4_ref')
 sev_rcov = cu_array('rcov_ref')
 
 # ---------------- Reference (dftd3-lib) ----------------
-pars = open(f'{ref_dir}/pars.f90').read()
+with open(f'{ref_dir}/pars.f90', encoding='utf-8') as f:
+    pars = f.read()
 body = pars[pars.index('subroutine init_pars'):]
 ref_c6 = []
 for blk in re.findall(r'=\(/&(.*?)/\)', body, re.S):
     ref_c6 += nums(blk)
 ref_c6 = np.array(ref_c6).reshape(-1, 5)
 
-core = open(f'{ref_dir}/core.f90').read()
+with open(f'{ref_dir}/core.f90', encoding='utf-8') as f:
+    core = f.read()
 
 
 def strip_comments(t):

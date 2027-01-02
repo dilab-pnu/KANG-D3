@@ -6,15 +6,13 @@
 Requirements:  pip install dftd3 numpy ;  g++
 Usage:         python3 test_atm.py            (run from the test/ directory)
 """
-import os
-import subprocess
 import sys
 
 import numpy as np
 from dftd3.interface import DispersionModel, RationalDampingParam, ZeroDampingParam
 
 from structures import struct_triclinic_small
-from run_tests import (AU_TO_ANG, CNTHR, EXE_CODATA, HERE, PBE_BJ, PBE_ZERO, RTHR, build_exe)
+from run_tests import (AU_TO_ANG, CNTHR, EXE_CODATA, PBE_BJ, PBE_ZERO, RTHR, build_exe, ours as run_ours)
 
 RTHR3 = CNTHR                                  # Bohr^2: 40 Bohr, the dftd3 default
 rng = np.random.default_rng(7)
@@ -37,26 +35,9 @@ def ref(numbers, pos, cell, damping, s9):
 
 
 def ours(tag, numbers, pos, cell, damping, atm):
-    sfile, ofile = os.path.join(HERE, f'_{tag}.txt'), os.path.join(HERE, f'_{tag}.out')
-    with open(sfile, 'w') as f:
-        f.write(f'{len(numbers)}\n')
-        for row in cell:
-            f.write('%.16g %.16g %.16g\n' % tuple(row))
-        f.write('1 1 1\n')
-        for z, p in zip(numbers, pos):
-            f.write('%d %.16g %.16g %.16g\n' % (z, *p))
-    env = {**os.environ}
-    if atm:
-        env['KANGD3_TEST_ATM'] = str(RTHR3)
-    subprocess.run([EXE_CODATA, sfile, damping, 'pbe', 'fp64', str(RTHR), str(CNTHR), '20.0', ofile],
-                   check=True, capture_output=True, text=True, env=env)
-    with open(ofile) as f:
-        e = float(f.readline())
-        vir = np.array(f.readline().split(), dtype=float)
-        rest = np.loadtxt(f, ndmin=2)
-    os.remove(sfile)
-    os.remove(ofile)
-    return e, rest[:, :3], vir
+    e, f, vir, _ = run_ours(tag, numbers, pos, cell, [1, 1, 1], damping, 'fp64', 20.0,
+                            exe=EXE_CODATA, atm_rthr3=RTHR3 if atm else None)
+    return e, f, vir
 
 
 def main():

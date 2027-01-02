@@ -24,6 +24,7 @@
 #define KANGD3_CORE_H
 
 #include <algorithm>
+#include <cfloat>
 #include <climits>
 #include <cmath>
 #include <limits>
@@ -50,6 +51,19 @@ constexpr double AU_TO_ANG = 0.52917726;     // same constants as dftd3 / SevenN
 constexpr double AU_TO_EV = 27.21138505;
 constexpr double K1 = 16.0;                  // CN counting function steepness
 constexpr double K3 = -4.0;                  // C6 interpolation weight exponent
+
+KANGD3_FN float min_normal(float) { return FLT_MIN; }
+KANGD3_FN double min_normal(double) { return DBL_MIN; }
+
+/* Flush subnormal outputs to zero before storing to working-precision buffers.
+   Preserves NaN and +-Inf (comparisons with NaN are false). Avoids ~100-cycle
+   x86 subnormal FP microcode assists without mutating global MXCSR/FTZ state. */
+template <typename R>
+KANGD3_FN R flush_subnormal(double x) {
+    const R r = static_cast<R>(x);
+    const R mn = min_normal(R{});
+    return (r > -mn && r < mn) ? static_cast<R>(0) : r;
+}
 
 /* DAMP_ZEROM is a damping type of its own. DAMP_BJM only selects the refitted BJ parameter table:
    the damping function is the BJ one, so set_damping() stores it as DAMP_BJ. */
@@ -80,7 +94,7 @@ struct TypePars {
 
 struct Damping {
     int type = DAMP_BJ;
-    double s6 = 1.0, s8 = 0.0, a1 = 0.0, a2 = 0.0, alp6 = 14.0, alp8 = 16.0;
+    double s6 = 1.0, s8 = 0.0, a1 = 0.0, a2 = 0.0;
     double beta = 0.0;             // zerom only: shift of the damping argument, in units of R0
 };
 
@@ -176,8 +190,6 @@ inline bool set_damping(int damping, const std::string &functional, Damping &d) 
                 d.a2 = tab[i].rs18;  // zero: rs8,  BJ, bjm: a2 (Bohr)
                 d.beta = 0.0;
             }
-            d.alp6 = 14.0;
-            d.alp8 = 16.0;
             return true;
         }
     }
@@ -187,6 +199,151 @@ inline bool set_damping(int damping, const std::string &functional, Damping &d) 
 /* ======================================================================
    Part 2: host-side cell list
    ====================================================================== */
+
+inline void compute_lattice_metric(const double lat[9], double inv_out[9], double h_out[3]) {
+    const double *a = lat, *b = lat + 3, *c = lat + 6;
+    auto cross3 = [](const double *u, const double *v, double *r) {
+        r[0] = u[1] * v[2] - u[2] * v[1];
+        r[1] = u[2] * v[0] - u[0] * v[2];
+        r[2] = u[0] * v[1] - u[1] * v[0];
+    };
+    auto norm3 = [](const double *u) { return std::sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]); };
+    double bc[3], ca[3], ab[3];
+    cross3(b, c, bc); cross3(c, a, ca); cross3(a, b, ab);
+    const double vol = a[0] * bc[0] + a[1] * bc[1] + a[2] * bc[2];
+    const double nbc = norm3(bc), nca = norm3(ca), nab = norm3(ab);
+    if (!std::isfinite(vol) || std::fabs(vol) <= 1.0e-12 || !(nbc > 0.0) || !(nca > 0.0) || !(nab > 0.0))
+        throw std::runtime_error("degenerate or non-finite lattice");
+    for (int k = 0; k < 3; k++) {
+        inv_out[k] = bc[k] / vol;
+        inv_out[3 + k] = ca[k] / vol;
+        inv_out[6 + k] = ab[k] / vol;
+    }
+    h_out[0] = std::fabs(vol) / nbc;
+    h_out[1] = std::fabs(vol) / nca;
+    h_out[2] = std::fabs(vol) / nab;
+}
+
+inline void cell_xrel_bounds(const double cellvec[9], double blo[3], double bhi[3]) {
+    constexpr double slack = 1.0e-6;
+    for (int c = 0; c < 3; c++) {
+        double lo = 0.0, hi = 0.0;
+        for (int d = 0; d < 3; d++) {
+            const double v = cellvec[3 * d + c];
+            if (v < 0.0) lo += v;
+            else hi += v;
+        }
+        blo[c] = lo - slack;
+        bhi[c] = hi + slack;
+    }
+}
+
+struct NonPeriodicCache {
+    bool valid = false;
+    int periodic[3] = {1, 1, 1};
+    double cell_width = 0.0;
+    double e[9] = {0};      // unit lattice directions per non-periodic axis
+    double e_inv[9] = {0};  // dual basis vectors inv_in[d] * ||lat_in[d]||
+    double qlo[3] = {0, 0, 0};
+    int nc[3] = {0, 0, 0};
+};
+
+inline void quantize_nonperiodic_box(const double lat_in[9], const double orig_in[3], const int periodic[3],
+                                     double cell_width, const double fmin[3], const double fmax[3],
+                                     NonPeriodicCache &cache, double lat_out[9], double orig_out[3],
+                                     int nc_np_out[3]) {
+    for (int k = 0; k < 9; k++) lat_out[k] = lat_in[k];
+    for (int d = 0; d < 3; d++) { orig_out[d] = orig_in[d]; nc_np_out[d] = 0; }
+    if (periodic[0] && periodic[1] && periodic[2]) return;
+
+    double inv_in[9], h_in[3];
+    compute_lattice_metric(lat_in, inv_in, h_in);
+
+    double e_cur[9] = {0}, e_inv_cur[9] = {0}, len_cur[3] = {0, 0, 0}, step_cur[3] = {0, 0, 0};
+    for (int d = 0; d < 3; d++) {
+        if (periodic[d]) continue;
+        const double *row = lat_in + 3 * d;
+        const double len_d = std::sqrt(row[0] * row[0] + row[1] * row[1] + row[2] * row[2]);
+        len_cur[d] = len_d;
+        const double h_unit = h_in[d] / len_d;
+        step_cur[d] = cell_width / h_unit;
+        for (int k = 0; k < 3; k++) {
+            e_cur[3 * d + k] = row[k] / len_d;
+            e_inv_cur[3 * d + k] = inv_in[3 * d + k] * len_d;
+        }
+    }
+
+    bool key_ok = cache.valid &&
+                  cache.periodic[0] == periodic[0] && cache.periodic[1] == periodic[1] && cache.periodic[2] == periodic[2] &&
+                  std::fabs(cache.cell_width - cell_width) <= 1.0e-12 * std::max(1.0, cell_width);
+    if (key_ok) {
+        for (int d = 0; d < 3 && key_ok; d++) {
+            if (periodic[d]) continue;
+            for (int k = 0; k < 3; k++) {
+                if (std::fabs(cache.e[3 * d + k] - e_cur[3 * d + k]) > 1.0e-12 ||
+                    std::fabs(cache.e_inv[3 * d + k] - e_inv_cur[3 * d + k]) > 1.0e-12 * std::max(1.0, std::fabs(e_inv_cur[3 * d + k]))) {
+                    key_ok = false;
+                    break;
+                }
+            }
+        }
+    }
+
+    for (int d = 0; d < 3; d++) {
+        if (periodic[d]) continue;
+        const double *ed = e_cur + 3 * d;
+        const double *einv = e_inv_cur + 3 * d;
+        const double len_d = len_cur[d];
+        const double step_d = step_cur[d];
+        const double q_orig = orig_in[0] * einv[0] + orig_in[1] * einv[1] + orig_in[2] * einv[2];
+        const double q_min = q_orig + fmin[d] * len_d;
+        const double q_max = q_orig + fmax[d] * len_d;
+        if (!std::isfinite(q_min) || !std::isfinite(q_max))
+            throw std::runtime_error("non-finite atom coordinate");
+        const double span = std::max(0.0, q_max - q_min);
+        const double pad = std::max(1.0 / AU_TO_ANG, 0.25 * step_d);
+        double nc_f = std::ceil((span + 2.0 * pad) / step_d);
+        if (!std::isfinite(nc_f) || nc_f < 1.0) nc_f = 1.0;
+        const int nc_req = static_cast<int>(std::min(nc_f, 1.0e9));
+
+        double qlo = 0.0;
+        int nc_use = nc_req;
+        const bool reuse_axis = key_ok && cache.nc[d] >= 1 &&
+                                q_min >= cache.qlo[d] + 1.0e-9 &&
+                                q_max <= cache.qlo[d] + static_cast<double>(cache.nc[d]) * step_d - 1.0e-9 &&
+                                cache.nc[d] <= nc_req + 2;
+        if (reuse_axis) {
+            qlo = cache.qlo[d];
+            nc_use = cache.nc[d];
+        } else {
+            const double mid = 0.5 * (q_min + q_max);
+            qlo = mid - 0.5 * (static_cast<double>(nc_use) * step_d);
+            cache.qlo[d] = qlo;
+            cache.nc[d] = nc_use;
+        }
+
+        const double d_shift = qlo - q_orig;
+        const double box_len = static_cast<double>(nc_use) * step_d;
+        for (int k = 0; k < 3; k++) {
+            orig_out[k] += d_shift * ed[k];
+            lat_out[3 * d + k] = box_len * ed[k];
+            cache.e[3 * d + k] = ed[k];
+            cache.e_inv[3 * d + k] = einv[k];
+        }
+        nc_np_out[d] = nc_use;
+    }
+    cache.valid = true;
+    cache.cell_width = cell_width;
+    for (int d = 0; d < 3; d++) cache.periodic[d] = periodic[d];
+}
+
+inline void clamp_ncells(int nc[3]) {
+    while (static_cast<double>(nc[0]) * nc[1] * nc[2] > 16.0e6) {      // keep the cell table small
+        int dmax = 0;
+        for (int d = 1; d < 3; d++) if (nc[d] > nc[dmax]) dmax = d;
+        nc[dmax] = (nc[dmax] + 1) / 2;
+    }
+}
 
 struct CellGrid {
     int n = 0;
@@ -208,10 +365,12 @@ struct CellGrid {
     bool reuse_offsets = true;
     long offsets_gen = 0;
     std::vector<double> offsets_key;
+    NonPeriodicCache np_cache;
+    void reset_nonperiodic_cache() { np_cache = NonPeriodicCache{}; }
 
     // scratch arrays of build(), kept between calls so that a step does not allocate
-    std::vector<int> cid_, cxyz_u_, fill_;
-    std::vector<double> xrel_u_;
+    std::vector<int> cid_, cxyz_unsorted_, fill_;
+    std::vector<double> xrel_unsorted_;
 
     // neighbor cell offsets for each cutoff: integer offset and its displacement vector
     std::vector<int> offk_cn, offk_vdw;      // [3 * noff]
@@ -224,7 +383,8 @@ struct CellGrid {
        rthr / cnthr: squared cutoffs in Bohr^2, cell_width: target cell width in Bohr */
     void build(int natoms, const double *x_ang, const int *type0,
                const double *lat_ang, const double *origin_ang, const int *periodic_in,
-               double rthr, double cnthr, double cell_width) {
+               double rthr, double cnthr, double cell_width,
+               const int *type_map = nullptr, int type_map_size = 0) {
         if (natoms < 0 || static_cast<long long>(natoms) * MAXC > INT_MAX)
             throw std::runtime_error("atom count out of range");
         if (!std::isfinite(rthr) || !std::isfinite(cnthr) || !(rthr > 0.0) || !(cnthr > 0.0) ||
@@ -243,31 +403,15 @@ struct CellGrid {
         }
 
         // inverse lattice (frac_d = (x - orig) . inv[d]) and perpendicular heights h[3]
-        auto compute_metric = [&](double inv_out[9], double h_out[3]) {
-            const double *a = lat, *b = lat + 3, *c = lat + 6;
-            double bc[3], ca[3], ab[3];
-            cross(b, c, bc); cross(c, a, ca); cross(a, b, ab);
-            const double vol = a[0] * bc[0] + a[1] * bc[1] + a[2] * bc[2];
-            const double nbc = norm(bc), nca = norm(ca), nab = norm(ab);
-            if (!std::isfinite(vol) || std::fabs(vol) <= 1.0e-12 || !(nbc > 0.0) || !(nca > 0.0) || !(nab > 0.0))
-                throw std::runtime_error("degenerate or non-finite lattice");
-            for (int k = 0; k < 3; k++) {
-                inv_out[k] = bc[k] / vol;
-                inv_out[3 + k] = ca[k] / vol;
-                inv_out[6 + k] = ab[k] / vol;
-            }
-            h_out[0] = std::fabs(vol) / nbc;
-            h_out[1] = std::fabs(vol) / nca;
-            h_out[2] = std::fabs(vol) / nab;
-        };
         double inv[9], h[3];
-        compute_metric(inv, h);
+        compute_lattice_metric(lat, inv, h);
 
+        int nc_np[3] = {0, 0, 0};
         if (n > 0 && (!periodic[0] || !periodic[1] || !periodic[2])) {
-            /* Non-periodic directions: build_offsets() relies on every atom having u[d] in [0, 1].
-               If any atom lies outside [0, 1] along a non-periodic axis, stretch that axis over
-               all atoms plus a 1 Angstrom margin (holds for LAMMPS, Python, and C API alike). */
-            double fmin[3] = {0.0, 0.0, 0.0}, fmax[3] = {1.0, 1.0, 1.0};
+            /* Non-periodic directions: shrink/quantize each non-periodic axis to an integer
+               multiple of cell_width with hysteresis padding so empty vacuum cells disappear
+               and offsets_key stays stable across MD steps. */
+            double fmin[3] = {1.0e300, 1.0e300, 1.0e300}, fmax[3] = {-1.0e300, -1.0e300, -1.0e300};
             for (int i = 0; i < n; i++) {
                 const size_t base = 3 * static_cast<size_t>(i);
                 const double rx = (x_ang[base] - origin_ang[0]) / AU_TO_ANG;
@@ -281,42 +425,31 @@ struct CellGrid {
                     if (s > fmax[d]) fmax[d] = s;
                 }
             }
-            bool stretched = false;
-            const double margin = 1.0 / AU_TO_ANG;
-            for (int d = 0; d < 3; d++) {
-                if (periodic[d] || (fmin[d] >= 0.0 && fmax[d] <= 1.0)) continue;
-                double *row = &lat[3 * d];
-                const double len = norm(row);
-                const double lo = fmin[d] - margin / len, hi = fmax[d] + margin / len;
-                for (int k = 0; k < 3; k++) {
-                    orig[k] += lo * row[k];
-                    row[k] *= (hi - lo);
-                }
-                stretched = true;
-            }
-            if (stretched) compute_metric(inv, h);
+            double lat_in[9], orig_in[3];
+            for (int k = 0; k < 9; k++) lat_in[k] = lat[k];
+            for (int d = 0; d < 3; d++) orig_in[d] = orig[d];
+            quantize_nonperiodic_box(lat_in, orig_in, periodic, cell_width, fmin, fmax, np_cache, lat, orig, nc_np);
+            compute_lattice_metric(lat, inv, h);
         }
 
         for (int d = 0; d < 3; d++) {
-            const double q = std::floor(h[d] / cell_width);
-            nc[d] = (q >= 1.0) ? static_cast<int>(std::min(q, 1.0e9)) : 1;
+            if (!periodic[d] && n > 0 && nc_np[d] > 0) {
+                nc[d] = nc_np[d];
+            } else {
+                const double q = std::floor(h[d] / cell_width);
+                nc[d] = (q >= 1.0) ? static_cast<int>(std::min(q, 1.0e9)) : 1;
+            }
         }
-        while (static_cast<double>(nc[0]) * nc[1] * nc[2] > 16.0e6) {      // keep the cell table small
-            int dmax = 0;
-            for (int d = 1; d < 3; d++) if (nc[d] > nc[dmax]) dmax = d;
-            nc[dmax] = (nc[dmax] + 1) / 2;
-        }
+        clamp_ncells(nc);
         for (int d = 0; d < 3; d++)
             for (int k = 0; k < 3; k++) cellvec[3 * d + k] = lat[3 * d + k] / nc[d];
 
         // bin atoms
         const int ncells = ncell();
         cid_.resize(n);
-        cxyz_u_.resize(3 * static_cast<size_t>(n));
-        xrel_u_.resize(3 * static_cast<size_t>(n));
+        cxyz_unsorted_.resize(3 * static_cast<size_t>(n));
+        xrel_unsorted_.resize(3 * static_cast<size_t>(n));
         std::vector<int> &cid = cid_;
-        std::vector<int> &cxyz_unsorted = cxyz_u_;
-        std::vector<double> &xrel_unsorted = xrel_u_;
         cell_start.assign(ncells + 1, 0);
         for (int k = 0; k < 3; k++) { xrel_lo[k] = 1.0e300; xrel_hi[k] = -1.0e300; }
         const double orig_ang_eff[3] = {orig[0] * AU_TO_ANG, orig[1] * AU_TO_ANG, orig[2] * AU_TO_ANG};
@@ -339,8 +472,8 @@ struct CellGrid {
             cell_start[cid[i] + 1]++;
             for (int k = 0; k < 3; k++) {
                 const double xv = u[0] * cellvec[k] + u[1] * cellvec[3 + k] + u[2] * cellvec[6 + k];
-                cxyz_unsorted[base + k] = ci[k];
-                xrel_unsorted[base + k] = xv;
+                cxyz_unsorted_[base + k] = ci[k];
+                xrel_unsorted_[base + k] = xv;
                 if (xv < xrel_lo[k]) xrel_lo[k] = xv;
                 if (xv > xrel_hi[k]) xrel_hi[k] = xv;
             }
@@ -357,20 +490,38 @@ struct CellGrid {
         for (int i = 0; i < n; i++) {
             const int s = fill[cid[i]]++;
             order[s] = i;
-            type[s] = type0[i];
+            int mapped_t = type0[i];
+            if (type_map) {
+                if (mapped_t < 0 || mapped_t >= type_map_size)
+                    throw std::runtime_error("atom type out of range");
+                mapped_t = type_map[mapped_t];
+            }
+            type[s] = mapped_t;
             const size_t sb = 3 * static_cast<size_t>(s);
             const size_t ib = 3 * static_cast<size_t>(i);
             for (int k = 0; k < 3; k++) {
-                cxyz[sb + k] = cxyz_unsorted[ib + k];
-                xrel[sb + k] = xrel_unsorted[ib + k];
+                cxyz[sb + k] = cxyz_unsorted_[ib + k];
+                xrel[sb + k] = xrel_unsorted_[ib + k];
             }
         }
 
+        update_offsets_from_metric(lat, nc, periodic, h, rthr, cnthr);
+    }
+
+    // Shared by CPU CellGrid::build and GPU CellGridGPU: updates cellvec/nc/periodic/offsets_key/offk/offd in place.
+    void update_offsets_from_metric(const double lat_bohr[9], const int nc_in[3], const int periodic_in[3],
+                                    const double h_in[3], double rthr, double cnthr) {
+        for (int k = 0; k < 9; k++) lat[k] = lat_bohr[k];
+        for (int d = 0; d < 3; d++) {
+            nc[d] = nc_in[d];
+            periodic[d] = periodic_in[d];
+            for (int k = 0; k < 3; k++) cellvec[3 * d + k] = lat_bohr[3 * d + k] / nc_in[d];
+        }
         std::vector<double> key(cellvec, cellvec + 9);
         for (int d = 0; d < 3; d++) { key.push_back(nc[d]); key.push_back(periodic[d]); }
         key.push_back(rthr); key.push_back(cnthr);
         if (!reuse_offsets || key != offsets_key) {
-            const double w[3] = {h[0] / nc[0], h[1] / nc[1], h[2] / nc[2]};
+            const double w[3] = {h_in[0] / nc[0], h_in[1] / nc[1], h_in[2] / nc[2]};
             std::vector<int> k_cn, k_vdw;
             std::vector<double> d_cn, d_vdw;
             build_offsets(std::sqrt(cnthr), w, k_cn, d_cn);
@@ -385,13 +536,6 @@ struct CellGrid {
     }
 
   private:
-    static void cross(const double *u, const double *v, double *r) {
-        r[0] = u[1] * v[2] - u[2] * v[1];
-        r[1] = u[2] * v[0] - u[0] * v[2];
-        r[2] = u[0] * v[1] - u[1] * v[0];
-    }
-    static double norm(const double *u) { return std::sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]); }
-
     /* All integer cell offsets k for which two atoms, one in cell 0 and one in
        cell k, can be closer than rc. The difference vector of such a pair is
        sum_d t_d * cellvec_d with t_d in [k_d - 1, k_d + 1]. A rigorous lower
@@ -468,9 +612,7 @@ struct View {
     R rthr, cnthr;                 // squared cutoffs (Bohr^2)
     R s6;
     R bz6, bz8;                    // zerom: beta / rs6, beta / rs8 (damping argument r/(rs R0) + beta R0 = r/q + bz q); 0 otherwise
-    int atm = 0;                   // 1: add the three-body (ATM) term (needs rthr3 <= cnthr)
     R rthr3 = 0, s9 = 1;           // ATM: squared cutoff (Bohr^2), prefactor
-    const R *r0ab = nullptr;       // [nt*nt]   ATM damping radii (Bohr)
     const R *r0c = nullptr;        // [nt*nt]   cbrt(r0ab) (Bohr^(1/3))
 
     const Pos4<R> *pos;            // [n]       position in its cell and type, cell-sorted
@@ -527,8 +669,6 @@ KANGD3_FN float d3_exp(float x) { return expf(x); }
 KANGD3_FN double d3_exp(double x) { return exp(x); }
 KANGD3_FN float d3_sqrt(float x) { return sqrtf(x); }
 KANGD3_FN double d3_sqrt(double x) { return sqrt(x); }
-KANGD3_FN float d3_cbrt(float x) { return cbrtf(x); }
-KANGD3_FN double d3_cbrt(double x) { return cbrt(x); }
 #ifdef __CUDA_ARCH__
 KANGD3_FN float d3_rsqrt(float x) { return rsqrtf(x); }
 KANGD3_FN double d3_rsqrt(double x) { return rsqrt(x); }
@@ -655,8 +795,8 @@ KANGD3_FN void atom_weights(const View<R> &v, int i) {
         p[nearest] = 1.0;        // CN far from every reference: take the nearest one
     }
     for (int a = 0; a < MAXC; a++) {
-        v.p[i * MAXC + a] = static_cast<R>(p[a]);
-        v.dp[i * MAXC + a] = static_cast<R>(dp[a]);
+        v.p[i * MAXC + a] = flush_subnormal<R>(p[a]);
+        v.dp[i * MAXC + a] = flush_subnormal<R>(dp[a]);
     }
     for (int t = 0; t < v.nt; t++) {
         const int mt = v.mxc[t];
@@ -665,7 +805,7 @@ KANGD3_FN void atom_weights(const View<R> &v, int i) {
             double g = 0.0;
             if (a < mt)
                 for (int b = 0; b < m; b++) g += c6[a * MAXC + b] * p[b];
-            v.G[(static_cast<long long>(i) * v.nt + t) * MAXC + a] = static_cast<R>(g);
+            v.G[(static_cast<long long>(i) * v.nt + t) * MAXC + a] = flush_subnormal<R>(g);
         }
     }
 }
@@ -683,7 +823,7 @@ constexpr int CNF_NACC_NOEV = 3;
 /* OPT is a compile-time choice (no branch in the loops): bit 0 = BJ pair term without sqrt
    (results change in the last digits), bit 1 = skip neighbor cells out of range of atom i
    (same results). OPT = 0 is the reference path. */
-constexpr int VDW_OPT_FAST = 1, VDW_OPT_PRUNE = 2, VDW_OPT_NOEV = 4, VDW_NOPT = 8;   // NOEV: no energy and virial (forces unchanged)
+constexpr int VDW_OPT_FAST = 1, VDW_OPT_PRUNE = 2, VDW_OPT_NOEV = 4;   // NOEV: no energy and virial (forces unchanged)
 
 /* Pair term of pass 3 for the pair (i, j) at squared distance r2, with q = pairpar of the two types:
      x1   : the force vector is  -x1 * (dx, dy, dz)  (x1 = (dE/dr) / r with C6 held fixed)
@@ -838,11 +978,11 @@ KANGD3_FN void vdw_partial(const View<R> &v, int i, int o0, int ostride, double 
 template <int OPT = 0, typename R>
 KANGD3_FN void vdw_write(const View<R> &v, int i, const double *acc) {
     if (OPT & VDW_OPT_NOEV) {
-        v.dc6i[i] = static_cast<R>(acc[0]);
+        v.dc6i[i] = flush_subnormal<R>(acc[0]);
         v.f[3 * i] = acc[1]; v.f[3 * i + 1] = acc[2]; v.f[3 * i + 2] = acc[3];
         return;
     }
-    v.dc6i[i] = static_cast<R>(acc[1]);
+    v.dc6i[i] = flush_subnormal<R>(acc[1]);
     v.f[3 * i] = acc[2]; v.f[3 * i + 1] = acc[3]; v.f[3 * i + 2] = acc[4];
     if (!v.ev) return;                                  // forces only (energy = False): no energy/virial buffer
     double *ev = v.ev + 7 * static_cast<long long>(i);
@@ -907,7 +1047,7 @@ KANGD3_FN void atm_triple_term(R a, R ia, R b, R ib, R c, R sr, R c9, R &E, R &E
 template <typename R>
 struct AtmNb {
     R x, y, z, r2, ir2;
-    R c6, dc6r, r0c_it;
+    R c6, dc6_over_c6, r0c_ij;
     int t, j;
 };
 
@@ -950,8 +1090,8 @@ KANGD3_FN unsigned long long atm_gather(const View<R> &v, int i, int o0, int ost
                 AtmNb<R> &nb = out[base + cnt];
                 nb.x = dx; nb.y = dy; nb.z = dz;
                 nb.r2 = r2; nb.ir2 = static_cast<R>(1.0) / r2;
-                nb.c6 = c6; nb.dc6r = (c6 > static_cast<R>(0)) ? (dc6 / c6) : static_cast<R>(0);
-                nb.r0c_it = v.r0c[ti * v.nt + pj.t];
+                nb.c6 = c6; nb.dc6_over_c6 = (c6 > static_cast<R>(0)) ? flush_subnormal<R>(static_cast<double>(dc6) / static_cast<double>(c6)) : static_cast<R>(0);
+                nb.r0c_ij = v.r0c[ti * v.nt + pj.t];
                 nb.t = pj.t; nb.j = j;
             }
             cnt++;
@@ -960,7 +1100,7 @@ KANGD3_FN unsigned long long atm_gather(const View<R> &v, int i, int o0, int ost
     return cnt;
 }
 
-/* One triple (i, A, B) seen from atom i; pa = the p weights of atom A.j, sr_a = ATM_SR9 * A.r0c_it.
+/* One triple (i, A, B) seen from atom i; pa = the p weights of atom A.j, sr_a = ATM_SR9 * A.r0c_ij.
    Adds to acc (ATM_NACC or ATM_NACC_NOEV) and returns false when A and B are farther apart than the cutoff. */
 template <typename R, typename Acc = R, int NOEV = 0>
 KANGD3_FN bool atm_triple(const View<R> &v, const AtmNb<R> &A, const AtmNb<R> &B, const R *pa, R sr_a, int mj, Acc *acc) {
@@ -971,13 +1111,13 @@ KANGD3_FN bool atm_triple(const View<R> &v, const AtmNb<R> &A, const AtmNb<R> &B
     const R *gk = v.G + (static_cast<long long>(B.j) * v.nt + A.t) * MAXC;
     R c6jk = 0;
     for (int a = 0; a < mj; a++) c6jk += pa[a] * gk[a];
-    const R sr = sr_a * B.r0c_it * v.r0c[A.t * v.nt + B.t];
+    const R sr = sr_a * B.r0c_ij * v.r0c[A.t * v.nt + B.t];
     const R c9 = static_cast<R>(ATM_SIGN) * v.s9 * d3_sqrt(A.c6 * B.c6 * c6jk);
     R E, Ea, Eb, Ec = 0;
     atm_triple_term<NOEV, R>(A.r2, A.ir2, B.r2, B.ir2, c2, sr, c9, E, Ea, Eb, Ec);
     const R two = static_cast<R>(2.0);
     // dc6i = -dE/dCN_i;  dE/dCN_i = E/2 * (dC6_ij/C6_ij + dC6_ik/C6_ik)
-    const R dcn = static_cast<R>(0.5) * E * (A.dc6r + B.dc6r);
+    const R dcn = static_cast<R>(0.5) * E * (A.dc6_over_c6 + B.dc6_over_c6);
     const R fx = two * (Ea * A.x + Eb * B.x);
     const R fy = two * (Ea * A.y + Eb * B.y);
     const R fz = two * (Ea * A.z + Eb * B.z);
@@ -1007,11 +1147,11 @@ KANGD3_FN bool atm_triple(const View<R> &v, const AtmNb<R> &A, const AtmNb<R> &B
 template <int NOEV = 0, typename R>
 KANGD3_FN void atm_write(const View<R> &v, int i, const double *acc) {
     if (NOEV) {
-        v.dc6i[i] += static_cast<R>(acc[0]);
+        v.dc6i[i] = flush_subnormal<R>(static_cast<double>(v.dc6i[i]) + acc[0]);
         v.f[3 * i] += acc[1]; v.f[3 * i + 1] += acc[2]; v.f[3 * i + 2] += acc[3];
         return;
     }
-    v.dc6i[i] += static_cast<R>(acc[1]);
+    v.dc6i[i] = flush_subnormal<R>(static_cast<double>(v.dc6i[i]) + acc[1]);
     v.f[3 * i] += acc[2]; v.f[3 * i + 1] += acc[3]; v.f[3 * i + 2] += acc[4];
     if (!v.ev) return;
     double *ev = v.ev + 7 * static_cast<long long>(i);
@@ -1029,7 +1169,7 @@ inline void atom_atm(const View<R> &v, int i) {
     double acc[NACC] = {0};
     const int n = static_cast<int>(nb.size());
     for (int a = 0; a < n; a++) {
-        const R sr_a = static_cast<R>(ATM_SR9) * nb[a].r0c_it;
+        const R sr_a = static_cast<R>(ATM_SR9) * nb[a].r0c_ij;
         const int mj = v.mxc[nb[a].t];
         const R *pa = v.p + nb[a].j * MAXC;
         for (int b = a + 1; b < n; b++) atm_triple<R, double, NOEV>(v, nb[a], nb[b], pa, sr_a, mj, acc);
@@ -1116,11 +1256,10 @@ KANGD3_FN void atom_cnforce(const View<R> &v, int i) {
 template <typename R>
 struct HostArrays {
     std::vector<Pos4<R>> pos;
-    std::vector<R> offd_cn, offd_vdw, rcov, pairpar, r0ab, r0c;
+    std::vector<R> offd_cn, offd_vdw, rcov, pairpar, r0c;
 
     void set_types(const TypePars &tp, const Damping &d) {
         rcov.assign(tp.rcov.begin(), tp.rcov.end());
-        r0ab.assign(tp.r0ab.begin(), tp.r0ab.end());
         r0c.assign(tp.r0c.begin(), tp.r0c.end());
         std::vector<double> pp;
         make_pairpar(tp, d, pp);

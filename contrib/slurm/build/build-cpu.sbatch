@@ -23,7 +23,7 @@ tar -xf "$new/source.tar" -C "$work"
 echo "Source extraction complete: $work"
 mkdir "$work/tmp"
 export TMPDIR="$work/tmp"
-if [ "$engine" = sym ] && [ "${KANGD3_CUDA_LOCAL:-1}" = 1 ]; then
+if [ "$engine" = sym ] && [ "${KANGD3_CUDA_LOCAL:-0}" = 1 ]; then
   ctar=$(kangd3_cuda_tar)
   [ -s "$ctar" ] || { echo "CUDA tar missing: $ctar (run submit_build.sh, or KANGD3_CUDA_LOCAL=0)"; exit 1; }
   t0=$(date +%s)

@@ -8,8 +8,9 @@
    KANG-D3: Kernel-Accelerated, N-linear GPU DFT-D3, https://github.com/dilab-pnu/KANG-D3
 
    pair_style d3/kang damping functional [cutoff R] [cn_cutoff R] [precision fp32|fp64]
-                      [kernel auto|block|thread] [threads_per_atom N] [cell W] [prune auto|yes|no]
-                      [retune yes|no] [math strict|fast] [three_body yes|no] [rcut3 R] [timing yes|no]
+                      [device gpu|cpu] [kernel auto|block|thread] [threads_per_atom N] [cell W]
+                      [prune auto|yes|no] [retune yes|no] [math strict|fast] [three_body yes|no]
+                      [rcut3 R] [timing yes|no]
    pair_coeff * * element1 element2 ...
 
    Cutoffs in Angstrom, defaults as in VASP (50.2, 20.0).
@@ -50,6 +51,7 @@ class PairD3Kang : public Pair {
     int damping;          // kangd3::DAMP_* request code: zero, BJ, zerom, bjm
     std::string functional;
     int use_fp64;         // 0 = single precision kernels, 1 = double precision kernels
+    int use_gpu;          // 1 = CUDA GPU (default), 0 = host CPU (OpenMP)
     int kernel_mode;      // 0 = thread, 1 = block, 2 = auto (default)
     int tpa_fixed;        // threads per atom from the keyword threads_per_atom (0 = not set)
     double cell_width;    // target cell width in Angstrom; <= 0 means automatic
@@ -63,6 +65,12 @@ class PairD3Kang : public Pair {
     std::vector<int> type0;   // 0-based atom types passed to the engine
 
     void allocate();
+    void compute_device_bridge(int n, const void *d_pos, int pos_stride_atom, int pos_stride_comp,
+                               bool pos_fp32, const int *d_types, void *d_forces,
+                               int force_stride_atom, int force_stride_comp, bool force_fp32,
+                               double *d_eatom, double *d_vatom, int vatom_stride_atom, int vatom_stride_comp,
+                               bool need_ev, bool eflag_global_in, bool vflag_global_in,
+                               void *cuda_stream);
 };
 
 }    // namespace LAMMPS_NS

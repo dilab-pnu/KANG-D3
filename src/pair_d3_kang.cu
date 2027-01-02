@@ -14,9 +14,21 @@
    settings, element types, and adding forces, energy and virial to LAMMPS.
 ------------------------------------------------------------------------- */
 
+#if defined(KANGD3_CPU_ONLY) && KANGD3_CPU_ONLY != 1
+#error "KANGD3_CPU_ONLY must be undefined or set to 1"
+#endif
+#if defined(KANGD3_CPU_ONLY) && defined(__CUDACC__)
+#error "KANGD3_CPU_ONLY cannot be combined with a CUDA compiler (__CUDACC__)"
+#endif
+
 #include "pair_d3_kang.h"
 
+#ifndef KANGD3_CPU_ONLY
 #include <cuda_runtime.h>
+#endif
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 #include "atom.h"
 #include "comm.h"
@@ -61,6 +73,7 @@ PairD3Kang::PairD3Kang(LAMMPS *lmp) : Pair(lmp), impl(new Impl) {
     cnthr = (20.0 / kangd3::AU_TO_ANG) * (20.0 / kangd3::AU_TO_ANG);
     damping = kangd3::DAMP_BJ;
     use_fp64 = 0;
+    use_gpu = 1;
     kernel_mode = 2;          // auto
     tpa_fixed = 0;
     cell_width = -1.0;
@@ -80,15 +93,15 @@ PairD3Kang::~PairD3Kang() {
         const double *t = g.t;
         const double total = t[0] + t[1] + t[2] + t[3] + t[4] + t[5] + t[6] + g.t_atm;
         utils::logmesg(lmp,
-            "pair d3/kang timing over {} calls ({}, {} thread(s) per atom, cells {}x{}x{}, offsets cn {} vdw {}):\n"
+            "pair d3/kang timing over {} calls ({}, {}, {} thread(s) per atom, cells {}x{}x{}, offsets cn {} vdw {}):\n"
             "  total {:.4f} s  ({:.3f} ms per call)\n"
             "  host cell list {:.4f} | upload {:.4f} | CN {:.4f} | weights {:.4f} | "
             "two-body {:.4f} | ATM {:.4f} | CN force {:.4f} | download {:.4f}\n",
-            g.ncalls, use_fp64 ? "fp64" : "fp32", g.tpa_used, g.nc_last[0], g.nc_last[1], g.nc_last[2],
+            g.ncalls, use_gpu ? "GPU" : "CPU", use_fp64 ? "fp64" : "fp32", g.tpa_used, g.nc_last[0], g.nc_last[1], g.nc_last[2],
             g.noff_cn_last, g.noff_vdw_last, total, 1.0e3 * total / g.ncalls,
             t[0], t[1], t[2], t[3], t[4], g.t_atm, t[5], t[6]);
     }
-    if (timing && g.dev_mem_used_mib >= 0 && comm->me == 0)
+    if (timing && use_gpu && g.dev_mem_used_mib >= 0 && comm->me == 0)
         utils::logmesg(lmp, "pair d3/kang: GPU memory in use after the first call: {} MiB (whole device)\n",
                        g.dev_mem_used_mib);
     if (timing && g.ntune_calls > 0 && comm->me == 0)
@@ -145,12 +158,15 @@ void PairD3Kang::allocate() {
 
 void PairD3Kang::settings(int narg, char **arg) {
     const char *usage = "pair_style d3/kang damping functional [cutoff R] [cn_cutoff R] "
-                        "[precision fp32|fp64] [kernel auto|block|thread] [threads_per_atom N] [cell W] [prune auto|yes|no] [retune yes|no] [math strict|fast] [three_body yes|no] [rcut3 R] [timing yes|no]";
+                        "[precision fp32|fp64] [device gpu|cpu] [kernel auto|block|thread] [threads_per_atom N] [cell W] [prune auto|yes|no] [retune yes|no] [math strict|fast] [three_body yes|no] [rcut3 R] [timing yes|no]";
     if (narg < 2) error->all(FLERR, "Illegal pair_style d3/kang command. Usage: {}", usage);
 
     // defaults: VASP DFT-D3 cutoffs, in Angstrom (reset all optional flags when pair_style is reissued)
+    const int prev_gpu = use_gpu;
     double rcut_ang = 50.2, rcn_ang = 20.0, rcut3_ang = -1.0;
+    bool kernel_explicit = false;
     use_fp64 = 0;
+    use_gpu = 1;
     kernel_mode = 2;
     tpa_fixed = 0;
     cell_width = -1.0;
@@ -191,7 +207,12 @@ void PairD3Kang::settings(int narg, char **arg) {
             if (val == "fp32") use_fp64 = 0;
             else if (val == "fp64") use_fp64 = 1;
             else error->all(FLERR, "pair d3/kang: precision must be fp32 or fp64");
+        } else if (key == "device") {
+            if (val == "gpu") use_gpu = 1;
+            else if (val == "cpu") use_gpu = 0;
+            else error->all(FLERR, "pair d3/kang: device must be gpu or cpu");
         } else if (key == "kernel") {
+            kernel_explicit = true;
             if (val == "thread") kernel_mode = 0;
             else if (val == "block") kernel_mode = 1;
             else if (val == "auto") kernel_mode = 2;
@@ -226,12 +247,35 @@ void PairD3Kang::settings(int narg, char **arg) {
         iarg += 2;
     }
 
+#ifdef KANGD3_CPU_ONLY
+    if (use_gpu)
+        error->all(FLERR, "pair d3/kang: GPU mode is not available in this CPU-only build; pass 'device cpu'");
+#endif
+    if (prev_gpu != use_gpu) {
+        impl->eng.invalidate_device();
+        impl->eng.reset_tuning();
+    }
+    impl->eng.use_gpu = (use_gpu != 0);
+
     // internal units are atomic units (Bohr, Hartree); only squared cutoffs are kept
     const double rc = rcut_ang / kangd3::AU_TO_ANG, rn = rcn_ang / kangd3::AU_TO_ANG;
     rthr = rc * rc;
     cnthr = rn * rn;
-    if (comm->me == 0)
-        utils::logmesg(lmp, "pair d3/kang: cutoff {:.4f} A, CN cutoff {:.4f} A\n", rcut_ang, rcn_ang);
+    if (comm->me == 0) {
+        if (use_gpu) {
+            utils::logmesg(lmp, "pair d3/kang: device gpu, cutoff {:.4f} A, CN cutoff {:.4f} A\n", rcut_ang, rcn_ang);
+        } else {
+#ifdef _OPENMP
+            const int nthr = omp_get_max_threads();
+#else
+            const int nthr = 1;
+#endif
+            utils::logmesg(lmp, "pair d3/kang: device cpu ({} OpenMP thread(s)), cutoff {:.4f} A, CN cutoff {:.4f} A\n",
+                           nthr, rcut_ang, rcn_ang);
+            if (kernel_explicit || tpa_fixed > 0)
+                error->warning(FLERR, "pair d3/kang: device cpu ignores GPU kernel/threads_per_atom options");
+        }
+    }
     rthr3 = 0.0;
     if (!atm && rcut3_ang > 0.0)
         error->all(FLERR, "pair d3/kang: rcut3 cannot be set when three_body is no");
@@ -289,6 +333,11 @@ void PairD3Kang::init_style() {
     g.rthr = rthr;
     g.cnthr = cnthr;
     g.use_fp64 = use_fp64;
+    g.use_gpu = (use_gpu != 0);
+#ifdef KANGD3_CPU_ONLY
+    if (g.use_gpu)
+        error->all(FLERR, "pair d3/kang: GPU mode is not available in this CPU-only build; pass 'device cpu'");
+#endif
     g.kernel_mode = kernel_mode;
     g.tpa_fixed = tpa_fixed;
     g.cell_width_bohr = (cell_width > 0.0) ? cell_width / kangd3::AU_TO_ANG : -1.0;
@@ -350,6 +399,64 @@ void PairD3Kang::compute(int eflag, int vflag) {
     if (eflag_global) eng_vdwl += esum * econv;
     if (vflag_global)
         for (int c = 0; c < 6; c++) virial[c] += vsum[c] * econv;     // order xx yy zz xy xz yz
+}
+
+/* ---------------------------------------------------------------------- */
+
+void PairD3Kang::compute_device_bridge(int n, const void *d_pos, int pos_stride_atom, int pos_stride_comp,
+                                       bool pos_fp32, const int *d_types, void *d_forces,
+                                       int force_stride_atom, int force_stride_comp, bool force_fp32,
+                                       double *d_eatom, double *d_vatom, int vatom_stride_atom, int vatom_stride_comp,
+                                       bool need_ev, bool eflag_global_in, bool vflag_global_in,
+                                       void *cuda_stream) {
+#ifdef KANGD3_CPU_ONLY
+    (void)n; (void)d_pos; (void)pos_stride_atom; (void)pos_stride_comp; (void)pos_fp32;
+    (void)d_types; (void)d_forces; (void)force_stride_atom; (void)force_stride_comp; (void)force_fp32;
+    (void)d_eatom; (void)d_vatom; (void)vatom_stride_atom; (void)vatom_stride_comp;
+    (void)need_ev; (void)eflag_global_in; (void)vflag_global_in; (void)cuda_stream;
+    error->all(FLERR, "pair d3/kang/kk requires a CUDA build (not available in CPU-only build)");
+#else
+    if (n <= 0) return;
+    if (!d_pos || !d_types || !d_forces)
+        error->one(FLERR, "pair d3/kang/kk: null device pointer");
+    if (pos_stride_atom <= 0 || pos_stride_comp <= 0 || force_stride_atom <= 0 || force_stride_comp <= 0)
+        error->one(FLERR, "pair d3/kang/kk: non-positive device view stride");
+    if (d_vatom && (vatom_stride_atom <= 0 || vatom_stride_comp <= 0))
+        error->one(FLERR, "pair d3/kang/kk: non-positive vatom view stride");
+
+    double lat[9] = {
+        domain->xprd, 0.0, 0.0,
+        domain->xy, domain->yprd, 0.0,
+        domain->xz, domain->yz, domain->zprd};
+    const int periodic[3] = {domain->xperiodic, domain->yperiodic, domain->zperiodic};
+    const double origin[3] = {domain->boxlo[0], domain->boxlo[1], domain->boxlo[2]};
+
+    kangd3::DeviceIO io{};
+    io.d_pos = d_pos;
+    io.pos_stride_atom = pos_stride_atom;
+    io.pos_stride_comp = pos_stride_comp;
+    io.pos_fp32 = pos_fp32;
+    io.d_types = d_types;
+    io.type_offset = 1;           // LAMMPS atom->type is 1-based
+    io.d_forces = d_forces;
+    io.force_stride_atom = force_stride_atom;
+    io.force_stride_comp = force_stride_comp;
+    io.force_fp32 = force_fp32;
+    io.accumulate = true;
+    io.out_energy = eflag_global_in ? static_cast<void *>(&eng_vdwl) : nullptr;
+    io.out_virial = vflag_global_in ? static_cast<void *>(virial) : nullptr;
+    io.ev_on_device = false;
+    io.d_atom_energy = d_eatom;
+    io.d_atom_virial = d_vatom;
+    io.vatom_stride_atom = vatom_stride_atom;
+    io.vatom_stride_comp = vatom_stride_comp;
+    io.sync_check = (d_eatom != nullptr || d_vatom != nullptr);
+    io.stream = static_cast<cudaStream_t>(cuda_stream);
+
+    kangd3::Engine &g = impl->eng;
+    g.need_ev = need_ev;
+    g.compute_device(n, io, lat, origin, periodic);
+#endif
 }
 
 /* ---------------------------------------------------------------------- */

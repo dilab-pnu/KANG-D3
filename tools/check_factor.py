@@ -1,7 +1,11 @@
-"""Check that the C6 reference table permits per-atom factorisation of the CN interpolation weights."""
+"""Check that the C6 reference table permits per-atom factorisation of the CN interpolation weights.
+
+Usage: python3 tools/check_factor.py <src/d3_kang_pars.h>
+"""
 import re, sys
 import numpy as np
-hdr = open(sys.argv[1]).read()   # path to src/d3_kang_pars.h
+with open(sys.argv[1], encoding="utf-8") as f:
+    hdr = f.read()
 NUM = r'[-+]?\d*\.\d+(?:[Ee][-+]?\d+)?'
 c6 = np.array([float(s) for s in re.findall(NUM, hdr[hdr.index('#define KANGD3_C6AB_TABLE'):].split('{', 1)[1])]).reshape(-1, 5)
 MAXC = 5

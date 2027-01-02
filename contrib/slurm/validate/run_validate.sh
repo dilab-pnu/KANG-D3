@@ -30,8 +30,8 @@ esac
 [ -x "$LMP_BIN" ] || { echo "LAMMPS not found: $LMP_BIN"; exit 1; }
 [ -s "$MODEL" ] || { echo "model not found: $MODEL (set KANGD3_MLIAP_MODEL or KANGD3_SYM_MODEL)"; exit 1; }
 
-run_dir=$(mktemp -d "${SLURM_SUBMIT_DIR:-$PWD}/run.$engine.$ARCH.${SLURM_JOB_ID:-manual}.XXXXXX")
-cd "$run_dir"
+run_dir=$(mktemp -d "${SLURM_SUBMIT_DIR:-$PWD}/run.$engine.$ARCH.${SLURM_JOB_ID:-manual}.XXXXXX") || exit 1
+cd "$run_dir" || exit 1
 {
   echo "engine=$engine arch=$ARCH partition=${SLURM_JOB_PARTITION:-none} job=${SLURM_JOB_ID:-manual} date=$(date '+%F %T')"
   echo "lammps=$(readlink -f "$LMP_BIN")"

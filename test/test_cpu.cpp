@@ -21,6 +21,7 @@
 */
 
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -33,7 +34,7 @@ using namespace kangd3;
 
 /* Emulation of the GPU group kernels: atom i is split over tpa threads that take every
    tpa-th cell offset, and the partial sums are reduced with the same tree as the kernel.
-   Enabled with the environment variable KANGD3_TEST_TPA = 2, 4, ..., 128 (unset or 1: one
+   Enabled with the environment variable KANGD3_TEST_TPA = 2, 4, ..., 512 (unset or 1: one
    thread per atom). */
 static int TPA = 1;
 template <int NACC>
@@ -75,6 +76,17 @@ static void group_cnforce(const View<R> &v, int i) {
 }
 
 template <typename R>
+static void assert_no_subnormal(const char *name, const std::vector<R> &buf) {
+    for (size_t idx = 0; idx < buf.size(); idx++) {
+        if (std::fpclassify(buf[idx]) == FP_SUBNORMAL) {
+            std::fprintf(stderr, "ERROR: subnormal stored in %s[%zu] = %.17g\n",
+                         name, idx, static_cast<double>(buf[idx]));
+            std::exit(1);
+        }
+    }
+}
+
+template <typename R>
 static void run(const CellGrid &g, const TypePars &tp, const Damping &dmp, double rthr, double cnthr,
                 double &energy, double *virial, std::vector<double> &f_out, std::vector<double> &cn_out) {
     const int n = g.n, nt = tp.nt;
@@ -100,8 +112,9 @@ static void run(const CellGrid &g, const TypePars &tp, const Damping &dmp, doubl
     v.rcov = h.rcov.data(); v.pairpar = h.pairpar.data();
     v.c6ref = tp.c6ref.data(); v.cnref = tp.cnref.data(); v.mxc = tp.mxc.data();
     // ATM (three-body) term: KANGD3_TEST_ATM = squared cutoff in Bohr^2 (must not exceed cnthr)
+    bool use_atm = false;
     if (const char *e = std::getenv("KANGD3_TEST_ATM")) {
-        v.atm = 1; v.rthr3 = static_cast<R>(std::atof(e)); v.s9 = static_cast<R>(1.0); v.r0ab = h.r0ab.data(); v.r0c = h.r0c.data();
+        use_atm = true; v.rthr3 = static_cast<R>(std::atof(e)); v.s9 = static_cast<R>(1.0); v.r0c = h.r0c.data();
         if (std::atof(e) > cnthr) { std::fprintf(stderr, "KANGD3_TEST_ATM must not exceed cnthr\n"); std::exit(1); }
     }
     v.cn = cn.data(); v.p = p.data(); v.dp = dp.data(); v.G = G.data(); v.dc6i = dc6i.data();
@@ -115,11 +128,16 @@ static void run(const CellGrid &g, const TypePars &tp, const Damping &dmp, doubl
     for (int i = 0; i < n; i++) { if (block) group_cn(v, i); else atom_cn(v, i); }
     #pragma omp parallel for
     for (int i = 0; i < n; i++) atom_weights(v, i);
+    assert_no_subnormal("p", p);
+    assert_no_subnormal("dp", dp);
+    assert_no_subnormal("G", G);
     #pragma omp parallel for schedule(dynamic, 8)
     for (int i = 0; i < n; i++) { if (block) group_vdw(v, i); else if (noev) atom_vdw<VDW_OPT_NOEV>(v, i); else atom_vdw<0>(v, i); }
-    if (v.atm) {
+    assert_no_subnormal("dc6i(vdw)", dc6i);
+    if (use_atm) {
         #pragma omp parallel for schedule(dynamic, 1)
         for (int i = 0; i < n; i++) atom_atm(v, i);
+        assert_no_subnormal("dc6i(atm)", dc6i);
     }
     #pragma omp parallel for schedule(dynamic, 8)
     for (int i = 0; i < n; i++) { if (block) group_cnforce(v, i); else atom_cnforce(v, i); }
@@ -141,7 +159,7 @@ static void run(const CellGrid &g, const TypePars &tp, const Damping &dmp, doubl
 
 int main(int argc, char **argv) {
     if (argc != 9) {
-        fprintf(stderr, "usage: %s structure.txt {zero|bj} functional {fp32|fp64} rthr cnthr cell_width_bohr out.txt\n", argv[0]);
+        fprintf(stderr, "usage: %s structure.txt {zero|original|bj|zerom|bjm} functional {fp32|fp64} rthr cnthr cell_width_bohr out.txt\n", argv[0]);
         return 1;
     }
     FILE *fp = fopen(argv[1], "r");
@@ -149,7 +167,7 @@ int main(int argc, char **argv) {
     int n;
     double lat[9];
     int periodic[3];
-    if (fscanf(fp, "%d", &n) != 1) return 1;
+    if (fscanf(fp, "%d", &n) != 1 || n < 0) return 1;
     for (int k = 0; k < 9; k++) if (fscanf(fp, "%lf", &lat[k]) != 1) return 1;
     for (int k = 0; k < 3; k++) if (fscanf(fp, "%d", &periodic[k]) != 1) return 1;
     std::vector<int> Zatom(n);
@@ -185,8 +203,17 @@ int main(int argc, char **argv) {
         tp.rcov[t] = 4.0 / 3.0 * rcov_ang / KANGD3_PARAM_AU_TO_ANG;
     }
 #endif
+    int damp_type = -1;
+    if (damp_name == "zero" || damp_name == "original") damp_type = DAMP_ZERO;
+    else if (damp_name == "bj") damp_type = DAMP_BJ;
+    else if (damp_name == "zerom") damp_type = DAMP_ZEROM;
+    else if (damp_name == "bjm") damp_type = DAMP_BJM;
+    else {
+        fprintf(stderr, "unknown damping %s\n", damp_name.c_str());
+        return 1;
+    }
     Damping dmp;
-    if (!set_damping(damp_name == "zero" ? DAMP_ZERO : damp_name == "zerom" ? DAMP_ZEROM : damp_name == "bjm" ? DAMP_BJM : DAMP_BJ, functional, dmp)) {
+    if (!set_damping(damp_type, functional, dmp)) {
         fprintf(stderr, "unknown functional %s\n", functional.c_str());
         return 1;
     }
@@ -208,6 +235,7 @@ int main(int argc, char **argv) {
             std::chrono::duration<double>(t1 - t0).count(), std::chrono::duration<double>(t2 - t1).count());
 
     FILE *fo = fopen(argv[8], "w");
+    if (!fo) { fprintf(stderr, "cannot open %s for writing\n", argv[8]); return 1; }
     fprintf(fo, "%.17g\n", energy);
     fprintf(fo, "%.17g %.17g %.17g %.17g %.17g %.17g\n", virial[0], virial[1], virial[2], virial[3], virial[4], virial[5]);
     for (int i = 0; i < n; i++)

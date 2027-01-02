@@ -5,7 +5,7 @@ __pycache__/
 *.pyc
 *.o
 
-# LAMMPS & benchmark run outputs (curated summaries live in results/v0.1.0/)
+# LAMMPS & benchmark run outputs (curated summaries live in results/)
 *.dump
 *.restart
 *.mem
@@ -20,10 +20,6 @@ v010_bench/
 contrib/slurm/validate/run.*/
 contrib/slurm/validate/*.out
 contrib/slurm/validate/*.err
-contrib/slurm/bench/bench.*/
-contrib/slurm/bench/benchsym.*/
-contrib/slurm/bench/*.out
-contrib/slurm/bench/*.err
 results/*.txt
 build-lib*/
 build/
@@ -31,7 +27,6 @@ dist/
 *.egg-info/
 python/*.egg-info/
 perf-runs/
-final-atm/
 examples/_structures.png
 python/kangd3/libkangd3.so
 python/kangd3/*.dll
