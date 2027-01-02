@@ -31,7 +31,9 @@
 
 ## How it works
 
-![KANG-D3 architecture, autotuning, and cross-GPU scaling](docs/fig1_architecture.png)
+<p align="center">
+  <img src="docs/cell_index.png" width="640" alt="A pair list stores 19k–53k neighbors per atom; the KANG-D3 cell index stays within 697 MiB (mixed precision) at 1.05M atoms">
+</p>
 
 1. Spatial binning wraps atoms into the periodic box, sorts them into uniform parallelepiped cells (`order`, `cxyz`, `cell_start`), and stores cell-relative coordinates so no $O(N N_{\text{neigh}})$ pair list is materialized. Host paths (`D3.compute`, `pair_style d3/kang`) bin on the CPU; zero-copy GPU paths (`D3.compute_torch`, `pair_style d3/kang/kk`) bin directly on the GPU via `cub::DeviceRadixSort` (`CellGridGPU`) without host round-trips, with automatic duplicate-element compression and quantized hysteresis caching for non-periodic vacuum boxes.
 2. Pass 1 (`r_cut,CN`) evaluates fractional coordination numbers and normalizes Gaussian $C_6$ interpolation weights in `fp64`, factorizing $C_6^{ij} = \sum_a p_a(i) G_a(j, Z_i)$ into compact per-atom arrays so no per-pair exponentials or $C_6$ tables are stored.
@@ -220,9 +222,15 @@ All `v0.1.2` benchmarks ([contrib/bench_v010/](contrib/bench_v010/), raw tables 
 
 ### Two-body throughput & GPU memory (`T1–T8`, up to 1.05M atoms)
 
-![Benchmark systems and LAMMPS two-body throughput](docs/fig2_lammps.png)
+<p align="center">
+  <img src="docs/speed.png" width="640" alt="LAMMPS two-body time per step on CrMnFeCoNi: KANG-D3 reaches 1.05M atoms at 432 ms per step">
+</p>
 
-![Peak GPU memory and maximum system reach](docs/fig3_memory_reach.png)
+<p align="center">
+  <img src="docs/memory.png" width="640" alt="Peak GPU memory on CrMnFeCoNi: KANG-D3 uses 697 MiB (mixed precision) at 1.05M atoms">
+</p>
+
+Both plots show the CrMnFeCoNi alloy (`hea`), the slowest of the three systems for KANG-D3 `mixed` at `T8`, from the `v0.1.2` benchmark set (KANG-D3 `T2–T8` were measured with `v0.1.1`; most other codes were measured in the `v0.1.0` round). LASP-D3 uses less memory at `T8` (517 vs. 697 MiB) but takes 80.2 s per call, against 0.49 s for KANG-D3 in Python. The table covers all three systems.
 
 | Method & precision | Interface | `T8` (`al_alkane` / `water` / `hea`, ms) | Max atoms (`<= 1 s` / completed) | Peak VRAM (MiB) |
 |---|---|---|---|---|
@@ -236,9 +244,9 @@ All `v0.1.2` benchmarks ([contrib/bench_v010/](contrib/bench_v010/), raw tables 
 
 ### Three-body ATM (`T1–T6`) & coupled MACE-MPA-0 300 K NVE MD (`T1–T6`)
 
-![Three-body ATM scaling and r_cut,3 sensitivity](docs/fig5_atm.png)
-
-![MACE-MPA-0 coupling overhead](docs/fig6_mace.png)
+<p align="center">
+  <img src="docs/mace.png" width="640" alt="MACE-MPA-0 time per MD step on CrMnFeCoNi, alone and with KANG-D3: two-body D3 adds 13.9% at 131k atoms">
+</p>
 
 - Three-body ATM (`r_cut,3 = 21.17` Å, `T1–T6`): completes `T6` (112,640–131,072 atoms) in `2.10–5.26 s/step` (LAMMPS) and `2.89–7.05 s/call` (Python) within `437–607 MiB` VRAM (`107–253×` faster than `LASP-D3 ATM fp32`, `60–77×` faster in `fp64` than 6-thread `simple-dftd3`). Single-anchor ATM autotuning allows all three systems to complete through `T4` (`15,840–16,384` atoms) in `fp64`.
 - Coupled MACE-MPA-0 MD (`Symmetrix-XL v0.1.2`, `fp32`, 300 K NVE, `T1–T6`): two-body `mixed` `d3/kang` adds `+11.9% to +13.9%` step time at `T6` (`+11.9% to +33.5%` across `T1–T6`) and `0–70 MiB` VRAM on top of the `8.7–11.1 GiB` MLIP footprint; `2B + ATM` takes `2.25–5.29 s/step` at `T6` (`7.0–14.2×` total multiplier vs. MACE alone).
