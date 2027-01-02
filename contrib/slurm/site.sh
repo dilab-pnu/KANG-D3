@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Site configuration for SLURM helper scripts in contrib/slurm/.
+# Site configuration for Slurm build and validation scripts in contrib/slurm/.
 # Override any variable in the environment, or copy this file and set KANGD3_SITE.
 
 # Locations

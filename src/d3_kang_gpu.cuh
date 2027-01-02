@@ -1206,7 +1206,7 @@ class Engine {
     int prune_trials_left = 0;              // calls left: first TUNE_REP with prune off, then TUNE_REP with it on
     float prune_trial_ms[2] = {0.0f, 0.0f};
     int prune_choice = 1;
-    // VdwMinBlocks cap trial (B1): compare CAP = 0 (compiler choice, 1) vs CAP = 1 (8/10 blocks/SM) for fp32, tpa <= 32
+    // VdwMinBlocks occupancy-cap trial: compare CAP = 0 (compiler choice, 1) vs CAP = 1 (8/10 blocks/SM) for fp32, tpa <= 32
     int cap_trials_left = 0;
     float cap_trial_ms[2] = {0.0f, 0.0f};
     int use_vdw_min_blocks = 1;

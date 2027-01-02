@@ -27,7 +27,6 @@ dist/
 *.egg-info/
 python/*.egg-info/
 perf-runs/
-final-atm/
 examples/_structures.png
 python/kangd3/libkangd3.so
 python/kangd3/*.dll
